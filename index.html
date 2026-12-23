@@ -59,391 +59,594 @@ nav .add span{width:44px;height:44px;border-radius:50%;background:var(--oil);col
 svg.bars{display:block;width:100%;height:auto;touch-action:manipulation}svg.bars text{fill:var(--mut);font-size:11px}
 input[type=range]{width:100%;accent-color:var(--oil);height:36px}
 .dl{display:grid;grid-template-columns:auto 1fr;gap:10px 16px;background:var(--card);border-radius:16px;padding:16px}.dl dt{color:var(--mut)}.dl dd{text-align:right;margin:0;overflow-wrap:anywhere}
+.link{color:var(--oil);min-height:44px;font-size:15px;margin-top:16px}
+.daynav button{width:48px;height:48px;display:grid;place-items:center;color:var(--oil)}.daynav button:disabled{opacity:.25}.daynav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.chk{display:flex;gap:10px;align-items:center;margin-top:16px;min-height:44px}.chk input{width:22px;height:22px;accent-color:var(--oil)}[hidden]{display:none!important}
+h2 span{font-size:14px}.sum .chip:not(.on){background:var(--up)}
 </style>
 </head>
 <body>
 <main id="app"></main>
-<nav id="nav"></nav>
+<nav id="nav" hidden></nav>
 <section id="sheet" hidden role="dialog" aria-modal="true"></section>
 <div id="toast" hidden role="status"></div>
 <script>
 'use strict';
-/* Адрес веб-приложения Apps Script, заканчивается на /exec. */
+/* Адрес веб-приложения Apps Script */
 const API = 'https://script.google.com/macros/s/AKfycbxdsrDicNo8XnHbeqqwbv1lCy7Znk2jTlQ9SwAc_3hZwftglWi-bgzftS_6TvDeB7Py/exec';
 
-const TG = window.Telegram && window.Telegram.WebApp;
-const DEMO = !API;
-const CURS = ['USDT', 'EUR', 'USD'];
-const $ = q => document.querySelector(q);
+/* ===================== РАСЧЁТНОЕ ЯДРО (одинаковое в скрипте и в приложении) =====================
+ * Всё считается в целых числах BigInt, поэтому копейки не теряются. Округление только при показе.
+ * Курсы: rc = крон за 1 USDT, re = USDT за 1 EUR. CZK, EUR и USDT оцениваются по рабочему курсу,
+ * остальные валюты (USD и др.) по цене покупки, партиями: первой уходит самая ранняя.
+ */
+const CORE = (function () {
+  const Z = BigInt(0), M = BigInt(1000000), M2 = M * M;
+  const CASH = ['CZK', 'EUR', 'USD', 'GBP', 'PLN', 'CHF'];
+  const RATED = { CZK: 1, EUR: 1, USDT: 1 };
+  const NAMES = {
+    CZK: ['czk', 'kc', 'kč', 'крон', 'крона', 'кроны', 'крону', 'кч', 'чк'], EUR: ['eur', 'euro', 'евро', '€'],
+    USD: ['usd', 'доллар', 'доллара', 'долларов', 'дол', '$', 'баксов'], USDT: ['usdt', 'юсдт', 'усдт', 'тезер'],
+    GBP: ['gbp', 'фунт', 'фунтов', '£'], PLN: ['pln', 'злотых', 'злотый'], CHF: ['chf', 'франков']
+  };
+  function fail(text, dup) { const e = new Error(text); e.user = true; if (dup) e.dup = true; throw e; }
+  function big(x) { // десятичное число -> целое, 6 знаков после запятой
+    const s = typeof x === 'number' ? x.toFixed(6) : String(x || 0), neg = s.charAt(0) === '-', p = s.replace('-', '').split('.');
+    const v = BigInt((p[0] || '0') + ((p[1] || '') + '000000').slice(0, 6));
+    return neg ? -v : v;
+  }
+  function num(v) { return Number(v / M2) / 1e6; }   // из 18 знаков
+  function num6(v) { return Number(v) / 1e6; }
+  function cur(s) { s = String(s || '').toLowerCase().replace(/[.,]+$/, ''); return Object.keys(NAMES).filter(function (k) { return NAMES[k].indexOf(s) >= 0; })[0] || null; }
+
+  /** 81.7K, 20 000, 1500.50. Для «1,300» и «20.000» возвращает NaN: непонятно, тысячи это или дробь */
+  function parseNum(s) {
+    s = String(s).replace(/[\s\u00a0]/g, '');
+    const m = s.match(/^(\d+)(?:[.,](\d+))?([kкKК])?$/);
+    if (!m) return NaN;
+    if (!m[3] && m[2] && m[2].length === 3 && m[1] !== '0' && m[1].length < 4) return NaN;
+    return Number((Number(m[1] + '.' + (m[2] || '0')) * (m[3] ? 1000 : 1)).toFixed(6));
+  }
+  function parseRate(s) { s = String(s).replace(/\s/g, '').replace(',', '.'); return /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN; }
+
+  const N = '(\\d[\\d \\u00a0]*(?:[.,]\\d+)?\\s*(?:[kкKК](?![a-zа-яё]))?)';
+  /** «+81.7K CZK — Тёма [3567 USDT]», «-87.6K CZK покупка 3900 USD» */
+  function parseLine(text) {
+    text = String(text).trim();
+    const m = text.match(new RegExp('^([+\\-−–])\\s*' + N + '\\s*([\\s\\S]*)$', 'i'));
+    if (!m) return null;
+    const sign = m[1] === '+' ? 1 : -1, amount = parseNum(m[2]);
+    if (!(amount > 0)) return { error: 'Не понял сумму «' + m[2].trim() + '»: тысячи или дробь? Напиши 1300 или 1.3K.' };
+    let rest = m[3], c = 'CZK';
+    const t = rest.match(/^([^\s\d\[\]—–\-+=]+)/);
+    if (t && cur(t[1])) { c = cur(t[1]); rest = rest.slice(t[1].length); }
+    const op = { a1: sign * amount, c1: c, a2: 0, c2: '', u: 0, w: '', note: '' };
+    const b = rest.match(new RegExp('\\[\\s*' + N + '\\s*(?:usdt|юсдт|усдт)?\\s*\\]', 'i'));
+    if (b) {
+      const u = parseNum(b[1]);
+      if (!(u > 0)) return { error: 'Не понял число в скобках «' + b[1].trim() + '».' };
+      op.u = -sign * u; rest = rest.replace(b[0], ' ');
+    } else if (/[\[\]]/.test(rest)) return { error: 'В квадратных скобках нужно число USDT, например [3567].' };
+    const x = rest.match(new RegExp('(?:^|\\s)(?:покупка|продажа|купил|купили|за|=)\\s*' + N + '\\s*([^\\s\\d\\[\\]]+)', 'i'));
+    if (x && cur(x[2])) {
+      const v = parseNum(x[1]);
+      if (!(v > 0)) return { error: 'Не понял сумму «' + x[1].trim() + '».' };
+      if (op.u) return { error: 'В одной строке либо USDT в скобках, либо другая валюта.' };
+      if (cur(x[2]) === 'USDT') op.u = -sign * v; else { op.a2 = -sign * v; op.c2 = cur(x[2]); }
+      rest = rest.replace(x[0], ' ');
+    }
+    if (op.c1 === 'USDT') { if (op.u) return { error: 'USDT указан дважды.' }; op.u = op.a1; op.a1 = 0; op.c1 = ''; if (op.a2) { op.a1 = op.a2; op.c1 = op.c2; op.a2 = 0; op.c2 = ''; } }
+    op.w = rest.replace(/[—–]/g, ' ').replace(/(^|\s)-+(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    return op;
+  }
+
+  function legs(o) {
+    const l = [];
+    if (o.a1) l.push([o.c1, big(o.a1)]);
+    if (o.a2) l.push([o.c2, big(o.a2)]);
+    if (o.u) l.push(['USDT', big(o.u)]);
+    return l;
+  }
+  function value(c, a, o) { // стоимость в кронах, 18 знаков
+    if (c === 'CZK') return a * M2;
+    if (c === 'USDT') return a * big(o.rc) * M;
+    return a * big(o.re) * big(o.rc);
+  }
+  function take(lots, c, qty) { // списывает партии с самой ранней, возвращает их цену
+    const list = lots[c] = lots[c] || []; let cost = Z;
+    while (qty > Z && list.length) {
+      const l = list[0];
+      if (l.q <= qty) { cost += l.cost; qty -= l.q; list.shift(); }
+      else { const part = l.cost * qty / l.q; l.cost -= part; l.q -= qty; cost += part; qty = Z; }
+    }
+    return { cost: cost, miss: qty };
+  }
+  /** Прибыль одной операции в кронах (18 знаков). Меняет lots */
+  function evalOp(o, lots) {
+    const plain = o.k === 'bal' || o.k === 'move';
+    let v = Z, err = '', into = null;
+    legs(o).forEach(function (l) {
+      const c = l[0], a = l[1];
+      if (RATED[c]) { if (!plain) v += value(c, a, o); return; }
+      if (a < Z) { const t = take(lots, c, -a); if (!plain) v -= t.cost; if (t.miss > Z) err = c; }
+      else into = l;
+    });
+    if (into) {
+      let cost = plain || !(o.a2 || o.u) ? into[1] * big(o.pr) * M : (v < Z ? -v : Z);
+      if (!plain) v += cost;
+      if (!plain && !(o.a2 || o.u)) v = cost;
+      (lots[into[0]] = lots[into[0]] || []).push({ q: into[1], cost: cost, d: o.d });
+    }
+    return { p: plain ? Z : v, err: err };
+  }
+  /** Прибыль сделки вместе с доплатами округляется вниз до 100 крон, хвостик идёт на комиссии. Убыток не округляется */
+  const STEP = BigInt(100) * M2 * M;
+  function whole(v) { return v > Z ? v / STEP * STEP : v; }
+  /** Покупка валюты в запас: прибыль появится при выдаче */
+  function isBuy(o) { return (o.k === 'deal' || (!!o.a1 && !!(o.a2 || o.u))) && legs(o).some(function (l) { return !RATED[l[0]] && l[1] > Z; }); }
+  function order(ops) {
+    return ops.filter(function (o) { return !o.x; }).sort(function (a, b) {
+      const x = a.d + a.t, y = b.d + b.t; return x < y ? -1 : x > y ? 1 : a.id - b.id;
+    });
+  }
+  function shares(s) {
+    return String(s || '').split(';').map(function (x) { const i = x.lastIndexOf(':'); return { n: x.slice(0, i).trim(), p: Number(x.slice(i + 1)) }; })
+      .filter(function (x) { return x.n && x.p > 0; });
+  }
+  function calc(ops) {
+    const bal = {}, lots = {}, res = {}, days = {}, group = {}, H = BigInt(100);
+    const snap = function () { const o = {}; Object.keys(bal).forEach(function (c) { o[c] = num6(bal[c]); }); return o; };
+    order(ops).forEach(function (o) {
+      let D = days[o.d];
+      if (!D) D = days[o.d] = { p: Z, tl: Z, e: Z, n: 0, i: 0, o: 0, s: snap(), c: null, sh: {} };
+      legs(o).forEach(function (l) { bal[l[0]] = (bal[l[0]] || Z) + l[1]; });
+      const r = evalOp(o, lots); res[o.id] = r; r.raw = r.p; r.tl = Z;
+      if (o.k === 'deal' || o.k === 'extra') { // доплата меняет итог своей сделки, округляется итог целиком
+        const g = o.k === 'extra' ? o.ref : o.id, was = group[g] || Z; group[g] = was + r.raw;
+        r.p = whole(group[g]) - whole(was); r.tl = r.raw - r.p; D.tl += r.tl;
+      }
+      if (o.k === 'bal') { if (!D.n) D.s = snap(); }
+      else { D.n++; if ((o.a1 || o.u) > 0) D.i++; else D.o++; }
+      if (o.k === 'exp') D.e -= r.p; else D.p += r.p;
+      if (r.p !== Z) shares(o.sh).forEach(function (s) { D.sh[s.n] = (D.sh[s.n] || Z) + r.p * big(s.p) / M / H; });
+      D.c = snap();
+    });
+    return { bal: bal, lots: lots, res: res, days: days };
+  }
+
+  /** Проверяет операцию и приводит к виду для записи */
+  function clean(q, db) {
+    const n = function (v) { v = Number(v) || 0; if (!isFinite(v) || Math.abs(v) > 1e10) fail('Слишком большое число.'); return Number(v.toFixed(6)); };
+    const o = { a1: n(q.a1), c1: String(q.c1 || ''), a2: n(q.a2), c2: String(q.c2 || ''), u: n(q.u), k: q.k, w: String(q.w || '').trim().slice(0, 60), note: String(q.note || '').trim().slice(0, 200), ref: 0, pr: 0 };
+    if (!o.a1) o.c1 = ''; if (!o.a2) o.c2 = '';
+    if (!o.a1 && o.a2) { o.a1 = o.a2; o.c1 = o.c2; o.a2 = 0; o.c2 = ''; }
+    [o.a1 && o.c1, o.a2 && o.c2].forEach(function (c) { if (c && CASH.indexOf(c) < 0) fail('Неизвестная валюта ' + c); });
+    const l = legs(o);
+    if (!l.length) fail('Нужна сумма.');
+    if (l.length > 2) fail('В операции может быть только две стороны.');
+    if (l.length === 2) {
+      if (l[0][0] === l[1][0]) fail('Обе стороны в одной валюте.');
+      if ((l[0][1] > Z) === (l[1][1] > Z)) fail('Одно должны получить, другое отдать.');
+      o.k = 'deal';
+    } else {
+      if (['extra', 'exp', 'move'].indexOf(o.k) < 0) fail('Выбери, что это: доплата, расход или движение.');
+      if (o.k === 'extra') {
+        o.ref = Number(q.ref);
+        if (!db.ops.some(function (x) { return x.id === o.ref && !x.x && x.k === 'deal'; })) fail('Выбери сделку, к которой относится доплата.');
+      }
+      if (o.k === 'exp' && l[0][1] > Z) fail('Расход это выдача, а не поступление.');
+      if (l[0][1] > Z && !RATED[l[0][0]]) { o.pr = Number(q.pr); if (!(o.pr > 0) || !isFinite(o.pr)) fail('Для поступления ' + l[0][0] + ' нужна цена в кронах за единицу.'); }
+    }
+    return o;
+  }
+  function f(x) {
+    const v = Math.round(Math.abs(Number(x) || 0) * 100 + 1e-7) / 100, p = v.toFixed(2).replace(/\.00$/, '').split('.');
+    return (x < 0 && v ? '−' : '') + p[0].replace(/\B(?=(\d{3})+$)/g, '\u00a0') + (p[1] ? '.' + p[1] : '');
+  }
+  function sg(x) { return (Math.round(x * 100) > 0 ? '+' : '') + f(x); }
+  function line(o) {
+    const main = o.a1 ? sg(o.a1) + ' ' + o.c1 : sg(o.u) + ' USDT';
+    return main + (o.a2 ? ' = ' + f(Math.abs(o.a2)) + ' ' + o.c2 : '') + (o.w ? ' — ' + o.w : '') + (o.a1 && o.u ? ' [' + f(Math.abs(o.u)) + ' USDT]' : '');
+  }
+
+  /** db: {ops, rates:{C,E}, shares:'Имя:60; ...', today, time, user}. Возвращает, что записать */
+  function act(db, q) {
+    const nextId = db.ops.reduce(function (m, o) { return Math.max(m, o.id); }, 0) + 1;
+    const out = { put: [], rates: null, note: '' };
+    const find = function (id) { const o = db.ops.filter(function (x) { return x.id === Number(id) && !x.x; })[0]; if (!o) fail('Операция не найдена или уже удалена.'); return o; };
+    const day = q.day || db.today;
+    if (!/^\d{4}-\d\d-\d\d$/.test(day) || day > db.today) fail('Неверная дата.');
+    const needRates = function () { if (!(db.rates.C > 0) || !(db.rates.E > 0)) fail('Сначала задай рабочий курс.'); };
+    if (q.action === 'add') {
+      needRates();
+      const o = clean(q.op || {}, db);
+      Object.assign(o, { id: nextId, d: day, t: db.time, rc: db.rates.C, re: db.rates.E, sh: db.shares, by: db.user, x: false });
+      const sec = function (t) { const p = t.split(':'); return p[0] * 3600 + p[1] * 60 + Number(p[2] || 0); };
+      if (!q.force && db.ops.some(function (x) { return !x.x && x.d === o.d && x.a1 === o.a1 && x.c1 === o.c1 && x.a2 === o.a2 && x.u === o.u && x.w === o.w && Math.abs(sec(x.t) - sec(o.t)) < 180; })) fail('Такая же операция только что записана. Это точно ещё одна?', true);
+      out.put.push(o);
+    } else if (q.action === 'edit') {
+      const old = find(q.id); if (old.k === 'bal') fail('Остатки меняются на вкладке «Касса».');
+      if (q.op && Number(q.op.ref) === old.id) fail('Операция не может быть доплатой к самой себе.');
+      const o = Object.assign({}, old, clean(q.op || {}, db));
+      if (old.k === 'deal' && o.k !== 'deal' && db.ops.some(function (x) { return !x.x && x.ref === old.id; })) fail('К этой сделке привязана доплата. Сначала удали её.');
+      out.put.push(o);
+    } else if (q.action === 'del') {
+      const old = find(q.id); if (old.k === 'bal') fail('Остатки меняются на вкладке «Касса».');
+      db.ops.forEach(function (x) { if (!x.x && (x.id === old.id || (x.k === 'extra' && x.ref === old.id))) out.put.push(Object.assign({}, x, { x: true })); });
+      out.note = 'Удалено' + (out.put.length > 1 ? ' вместе с доплатой' : '');
+    } else if (q.action === 'rates') {
+      const C = Number(q.C), E = Number(q.E);
+      if (!(C > 0) || !(E > 0) || C > 1e6 || E > 1e6) fail('Проверь курсы.');
+      out.rates = { C: C, E: E };
+      if (q.recalc) db.ops.forEach(function (o) { if (!o.x && o.d === db.today && (o.rc !== C || o.re !== E)) out.put.push(Object.assign({}, o, { rc: C, re: E })); });
+      out.note = 'Рабочий курс сохранён';
+    } else if (q.action === 'open') { // остатки на начало дня
+      needRates();
+      const r = calc(db.ops.filter(function (o) { return o.d < day || (o.d === day && o.k === 'bal'); }));
+      let id = nextId;
+      Object.keys(q.bal || {}).forEach(function (c) {
+        if (c !== 'USDT' && CASH.indexOf(c) < 0) fail('Неизвестная валюта ' + c);
+        const want = Number(q.bal[c]); if (!isFinite(want) || Math.abs(want) > 1e10 || want < 0) fail('Проверь остаток ' + c);
+        const diff = num6(big(want) - (r.bal[c] || Z)); if (!diff) return;
+        const pr = Number((q.price || {})[c]) || 0;
+        if (diff > 0 && !RATED[c] && !(pr > 0)) fail('Для ' + c + ' нужна цена покупки в кронах.');
+        out.put.push({ id: id++, d: day, t: '00:00:00', k: 'bal', w: '', a1: c === 'USDT' ? 0 : diff, c1: c === 'USDT' ? '' : c, a2: 0, c2: '', u: c === 'USDT' ? diff : 0, ref: 0, rc: db.rates.C, re: db.rates.E, pr: diff > 0 && !RATED[c] ? pr : 0, note: 'остаток на начало дня', sh: '', by: db.user, x: false });
+      });
+      out.note = out.put.length ? 'Остатки сохранены' : 'Остатки уже такие';
+    } else if (q.action === 'undo') {
+      if (!db.last) fail('Отменять нечего.');
+      out.put = db.last.before; out.rates = db.last.rates || null; out.undo = true; out.note = 'Отменил ' + db.last.what;
+    } else fail('Неизвестное действие.');
+    // проверка на копии: хватает ли валюты с известной ценой
+    const map = {}; db.ops.forEach(function (o) { map[o.id] = o; }); const before = calc(db.ops);
+    out.put.forEach(function (o) { map[o.id] = o; });
+    const ops = Object.keys(map).map(function (k) { return map[k]; }), after = calc(ops);
+    ops.forEach(function (o) {
+      if (o.x || !after.res[o.id].err || (before.res[o.id] && before.res[o.id].err)) return;
+      const c = after.res[o.id].err;
+      fail(out.put.some(function (x) { return x.id === o.id; }) ? 'В кассе нет столько ' + c + '. Сначала запиши, откуда они: покупку или остаток.' : 'Эти ' + c + ' уже выданы в операции #' + o.id + ' (' + line(o) + '). Сначала исправь её.');
+    });
+    if (!out.note) {
+      const o = out.put[0], p = num(after.res[o.id].p);
+      out.note = '#' + o.id + ' записано' + (o.k === 'deal' && !isBuy(o) ? ': ' + sg(p) + ' CZK' + (after.res[o.id].tl ? ', на комиссии ' + f(num(after.res[o.id].tl)) : '') : '');
+    }
+    out.what = q.action === 'add' ? 'запись ' + line(out.put[0]) : q.action === 'edit' ? 'правку #' + q.id : q.action === 'del' ? 'удаление #' + q.id : q.action === 'rates' ? 'смену курса' : 'изменение остатков';
+    out.ops = ops;
+    return out;
+  }
+
+  function view(db, opt) {
+    const r = calc(db.ops), all = order(db.ops), days = {}, bal = {}, lots = {}, r2 = function (v) { return Math.round(num(v) * 1e4) / 1e4; };
+    Object.keys(r.days).forEach(function (k) {
+      const D = r.days[k], sh = {}; Object.keys(D.sh).forEach(function (n) { sh[n] = r2(D.sh[n]); });
+      days[k] = { p: r2(D.p), tl: r2(D.tl), e: r2(D.e), n: D.n, i: D.i, o: D.o, s: D.s, c: D.c, sh: sh };
+    });
+    Object.keys(r.bal).forEach(function (c) { bal[c] = num6(r.bal[c]); });
+    Object.keys(r.lots).forEach(function (c) { lots[c] = r.lots[c].map(function (l) { return { q: num6(l.q), cost: num(l.cost), d: l.d }; }); });
+    const extra = {}; all.forEach(function (o) { if (o.k === 'extra') extra[o.ref] = (extra[o.ref] || 0) + num(r.res[o.id].p); });
+    const from = opt && opt.from || '';
+    const ops = all.filter(function (o) { return o.d >= from || (opt && o.d === opt.day); }).map(function (o) {
+      return { id: o.id, d: o.d, t: o.t.slice(0, 5), k: o.k, w: o.w, a1: o.a1, c1: o.c1, a2: o.a2, c2: o.c2, u: o.u, ref: o.ref, rc: o.rc, re: o.re, pr: o.pr, note: o.note, by: o.by, sh: o.sh, p: num(r.res[o.id].p), raw: num(r.res[o.id].raw), tl: num(r.res[o.id].tl), ex: extra[o.id] || 0 };
+    });
+    return { role: 'full', today: db.today, rates: db.rates, bal: bal, lots: lots, days: days, ops: ops, from: from, shares: shares(db.shares), undo: db.last ? db.last.what : '' };
+  }
+  /** Предварительная прибыль новой операции при текущих партиях */
+  function preview(o, lots, rates) {
+    const l = {}; Object.keys(lots).forEach(function (c) { l[c] = lots[c].map(function (x) { return { q: big(x.q), cost: big(x.cost) * M2, d: x.d }; }); });
+    const r = evalOp(Object.assign({ rc: rates.C, re: rates.E, pr: 0 }, o), l);
+    return { p: num(whole(r.p)), tl: num(r.p - whole(r.p)), err: r.err };
+  }
+  return { isBuy: isBuy, CASH: CASH, RATED: RATED, cur: cur, parseNum: parseNum, parseRate: parseRate, parseLine: parseLine, legs: legs, calc: calc, act: act, view: view, preview: preview, shares: shares, line: line, f: f, sg: sg, num: num, fail: fail };
+})();
+
+const TG = window.Telegram && window.Telegram.WebApp, DEMO = !API;
+const $ = q => document.querySelector(q), f = CORE.f, sg = CORE.sg;
 const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
-const rnd = (x, n) => { const k = 10 ** n; return (x < 0 ? -1 : 1) * Math.round(Math.abs(x) * k + 1e-7) / k || 0; };
-const f = x => { const v = rnd(+x || 0, 2), p = Math.abs(v).toFixed(2).replace(/\.00$/, '').split('.'); return (v < 0 ? '−' : '') + p[0].replace(/\B(?=(\d{3})+$)/g, '\u00a0') + (p[1] ? '.' + p[1] : ''); };
-const sg = x => (rnd(x, 2) > 0 ? '+' : '') + f(x);
-const cls = x => rnd(x, 2) > 0 ? 'pos' : rnd(x, 2) < 0 ? 'neg' : '';
-const rate = x => String(rnd(+x, 4));
-const num = s => { s = String(s).replace(/[\s\u00a0]/g, ''); if (/^[1-9]\d{0,2}[.,]\d{3}$/.test(s) && !num.rate) return NaN; s = s.replace(',', '.'); return /^\d*\.?\d+\.?$|^\d+\.$/.test(s) ? parseFloat(s) : NaN; };
-const numR = s => { num.rate = 1; const v = num(s); num.rate = 0; return v; };
+const cls = x => Math.round(x * 100) > 0 ? 'pos' : Math.round(x * 100) < 0 ? 'neg' : '';
 const add = (k, n) => { const d = new Date(k + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const MON = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
 const MONG = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 const dayName = k => k === S.today ? 'Сегодня' : k === add(S.today, -1) ? 'Вчера' : +k.slice(8) + ' ' + MONG[+k.slice(5, 7) - 1] + (k.slice(0, 4) === S.today.slice(0, 4) ? '' : ' ' + k.slice(0, 4));
+const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 
-let S = null, tab = 'home', per = 'm', busy = false, stale = false, failed = '';
-let flt = 'all', query = '', chartPer = 'm', sel = null, F = null, P = null, sheet = null;
+let S = null, tab = 'day', day = null, per = 'm', sel = null, busy = false, stale = false, failed = '';
+let quick = '', qkind = '', qref = 0, qrid = rid(), force = false, query = '', F = null, P = null, sheet = null;
 
-/* ---------- данные ---------- */
+/* ---------- связь с таблицей ---------- */
 async function call(body) {
   if (DEMO) return demo(body);
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 45000);
-  try {
-    const r = await fetch(API + '?api=1', { method: 'POST', body: JSON.stringify(Object.assign({ initData: TG.initData }, body)), signal: ctl.signal });
-    return await r.json();
-  } catch (e) { return { ok: false, net: true, error: 'Нет ответа от таблицы. Проверь интернет и нажми ещё раз: двойной записи не будет.' }; }
+  try { const r = await fetch(API + '?api=1', { method: 'POST', body: JSON.stringify(Object.assign({ initData: TG.initData, day }, body)), signal: ctl.signal }); return await r.json(); }
+  catch (e) { return { ok: false, net: true, error: 'Нет ответа от таблицы. Проверь интернет и нажми ещё раз: двойной записи не будет.' }; }
   finally { clearTimeout(t); }
 }
-const ckey = () => 'oil_' + ((TG && TG.initDataUnsafe && TG.initDataUnsafe.user || {}).id || '');
-function keep() { if (!DEMO) try { localStorage.setItem(ckey(), JSON.stringify(S)); } catch (e) {} }
+const ckey = () => 'oil2_' + ((TG && TG.initDataUnsafe && TG.initDataUnsafe.user || {}).id || '');
+function take(s) { S = s; stale = false; failed = ''; if (!day || day > S.today) day = S.today; if (!DEMO) try { localStorage.setItem(ckey(), JSON.stringify(S)); } catch (e) {} }
 async function load() {
-  busy = true; draw();
-  const r = await call({ action: 'state' });
-  busy = false;
-  if (r.ok) { S = r.state; stale = false; failed = ''; keep(); } else { failed = r.error; if (!r.net) S = null; }
+  busy = true; draw(); const r = await call({ action: 'state' }); busy = false;
+  if (r.ok) take(r.state); else { failed = r.error; if (!r.net) S = null; }
   draw();
 }
 async function act(body, btn) {
   if (busy) return false;
-  busy = true;
-  const label = btn && btn.textContent;
+  busy = true; const label = btn && btn.textContent;
   if (btn) { btn.disabled = true; btn.textContent = 'Записываю…'; }
-  const r = await call(body);
-  busy = false;
+  const r = await call(Object.assign({ force }, body)); busy = false; force = false;
   if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = label; }
-  if (!r.ok) { toast(r.error, true); return false; }
-  S = r.state; stale = false; failed = ''; keep(); toast(r.note); return true;
+  if (!r.ok) { toast(r.error, true); if (r.dup) { force = true; if (btn && btn.isConnected) btn.textContent = 'Да, записать ещё одну'; } return false; }
+  take(r.state); toast(r.note); return true;
 }
 let tt;
-function toast(text, bad) {
-  const t = $('#toast'); t.textContent = text; t.className = bad ? 'bad' : ''; t.hidden = false;
-  clearTimeout(tt); tt = setTimeout(() => t.hidden = true, bad ? 6000 : 3000);
-  try { TG.HapticFeedback.notificationOccurred(bad ? 'error' : 'success'); } catch (e) {}
-}
-const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+function toast(text, bad) { const t = $('#toast'); t.textContent = text; t.className = bad ? 'bad' : ''; t.hidden = false; clearTimeout(tt); tt = setTimeout(() => t.hidden = true, bad ? 6000 : 3000); try { TG.HapticFeedback.notificationOccurred(bad ? 'error' : 'success'); } catch (e) {} }
 
-/* ---------- периоды ---------- */
+/* ---------- расчёт периодов ---------- */
 function period(p) {
-  const t = S.today, y = +t.slice(0, 4), m = +t.slice(5, 7), d = +t.slice(8);
-  const ymd = (a, b, c) => a + '-' + String(b).padStart(2, '0') + '-' + String(c).padStart(2, '0');
-  const dim = (a, b) => new Date(Date.UTC(a, b, 0)).getUTCDate();
-  if (p === 'd') return { from: t, pf: add(t, -1), pt: add(t, -1), vs: 'к вчерашнему дню' };
+  const t = S.today, y = +t.slice(0, 4), m = +t.slice(5, 7), d = +t.slice(8), ymd = (a, b, c) => a + '-' + String(b).padStart(2, '0') + '-' + String(c).padStart(2, '0'), dim = (a, b) => new Date(Date.UTC(a, b, 0)).getUTCDate();
   if (p === 'w') { const fr = add(t, -((new Date(t + 'T00:00:00Z').getUTCDay() + 6) % 7)); return { from: fr, pf: add(fr, -7), pt: add(t, -7), vs: 'к той же части прошлой недели' }; }
   if (p === 'm') { const a = m === 1 ? y - 1 : y, b = m === 1 ? 12 : m - 1; return { from: ymd(y, m, 1), pf: ymd(a, b, 1), pt: ymd(a, b, Math.min(d, dim(a, b))), vs: 'к той же части прошлого месяца' }; }
   return { from: ymd(y, 1, 1), pf: ymd(y - 1, 1, 1), pt: ymd(y - 1, m, Math.min(d, dim(y - 1, m))), vs: 'к той же части прошлого года' };
 }
+const netOf = a => a === undefined ? 0 : typeof a === 'number' ? a : a.p - a.e;
 function sum(from, to) {
-  const o = { profit: 0, cover: 0, exp: 0, n: 0, turn: 0, own: 0, cur: {}, partners: {} };
-  for (const k in S.days) if (k >= from && k <= to) {
-    const a = S.days[k];
-    if (typeof a === 'number') { o.own += a; continue; }
-    for (const x of ['profit', 'cover', 'exp', 'n', 'turn']) o[x] += a[x];
-    for (const c in a.cur) o.cur[c] = (o.cur[c] || 0) + a.cur[c];
-    for (const c in a.partners) o.partners[c] = (o.partners[c] || 0) + a.partners[c];
-  }
-  o.net = o.profit - o.exp; return o;
+  const o = { p: 0, tl: 0, e: 0, n: 0, net: 0, sh: {} };
+  for (const k in S.days) if (k >= from && k <= to) { const a = S.days[k]; o.net += netOf(a); if (typeof a === 'number') continue; o.p += a.p; o.tl += a.tl; o.e += a.e; o.n += a.n; for (const n in a.sh) o.sh[n] = (o.sh[n] || 0) + a.sh[n]; }
+  return o;
 }
-const PER = [['d', 'День'], ['w', 'Неделя'], ['m', 'Месяц'], ['y', 'Год']];
-const seg = (act, list, on) => `<div class="seg">${list.map(([k, n]) => `<button data-a="${act}" data-v="${k}" class="${k === on ? 'on' : ''}" aria-pressed="${k === on}">${n}</button>`).join('')}</div>`;
+function dayData(k) { // день без операций: остаток с предыдущего
+  if (S.days[k]) return S.days[k];
+  const prev = Object.keys(S.days).filter(x => x < k).sort().pop(), c = prev ? S.days[prev].c : {};
+  return { p: 0, tl: 0, e: 0, n: 0, i: 0, o: 0, s: c, c, sh: {} };
+}
+const curs = o => ['CZK', 'EUR', 'USD', 'USDT', ...Object.keys(o).filter(c => !['CZK', 'EUR', 'USD', 'USDT'].includes(c))].filter(c => c in o);
 
-/* ---------- графики ---------- */
-function bars(list, onKey) { // [{k,label,v}]
-  const W = 360, H = 170, max = Math.max(0, ...list.map(x => x.v)), min = Math.min(0, ...list.map(x => x.v)), span = max - min || 1;
-  const y = v => 8 + (max - v) / span * (H - 34), w = W / list.length;
-  const every = list.length > 12 ? 5 : 1;
-  return `<svg class="bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="Чистый итог по периодам"><line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="#454b39"/>` + list.map((x, i) => {
-    const a = y(Math.max(0, x.v)), h = Math.max(x.v ? 2 : 0, Math.abs(y(x.v) - y(0)));
-    const on = x.k === onKey;
-    return `<g data-a="bar" data-v="${x.k}"><rect x="${i * w}" y="0" width="${w}" height="${H}" fill="${on ? '#262a1e' : 'transparent'}" rx="4"/><rect x="${i * w + w * .16}" y="${a}" width="${w * .68}" height="${h}" rx="${Math.min(3, w * .2)}" fill="${x.v < 0 ? 'var(--sell)' : 'var(--oil)'}" opacity="${onKey && !on ? .55 : 1}"/>` +
-      ((i + 1) % every === 0 || i === 0 || on ? `<text x="${i * w + w / 2}" y="${H - 6}" text-anchor="middle"${on ? ' style="fill:var(--ink)"' : ''}>${x.label}</text>` : '') + '</g>';
-  }).join('') + '</svg>';
+/* ---------- общие куски ---------- */
+const seg = (a, list, on) => `<div class="seg">${list.map(([k, n]) => `<button type="button" data-a="${a}" data-v="${k}" class="${k === on ? 'on' : ''}" aria-pressed="${k === on}">${n}</button>`).join('')}</div>`;
+const chip = (a, v, t, on) => `<button type="button" class="chip ${on ? 'on' : ''}" data-a="${a}" data-v="${esc(v)}" aria-pressed="${!!on}">${t}</button>`;
+const field = (id, label, val, o = {}) => `<label class="field"><span>${label}</span><div class="inp"><input id="${id}" ${o.text ? 'autocapitalize="sentences"' : 'inputmode="' + (o.mode || 'decimal') + '"'} autocomplete="off" value="${esc(val)}" placeholder="${esc(o.ph || '')}">${o.after ? `<em>${o.after}</em>` : ''}</div></label>`;
+const head = t => `<div class="head"><h1>${t}</h1><button data-a="x">Закрыть</button></div>`;
+function opRow(o) {
+  const a = o.a1 || o.u, c = o.a1 ? o.c1 : 'USDT', buy = CORE.isBuy(o);
+  const sub = [o.k === 'extra' ? 'доплата к #' + o.ref : o.k === 'exp' ? 'расход' : o.k === 'move' ? 'движение' : o.a2 ? (buy ? (o.a2 > 0 ? 'купили ' : 'за ') : 'за ') + f(Math.abs(o.a2)) + ' ' + o.c2 : '', o.a1 && o.u ? f(Math.abs(o.u)) + ' USDT' : '', o.note].filter(Boolean).join(' · ');
+  return `<button class="it" data-a="op" data-v="${o.id}"><div><p><strong class="${a > 0 ? 'pos' : 'neg'}">${sg(a)}</strong> ${c}${o.w ? ' · ' + esc(o.w) : ''}</p><p class="sm mut">${esc(sub) || '&nbsp;'}</p></div><div><p>${o.k === 'move' || buy ? '' : `<strong class="${cls(o.p)}">${sg(o.p)}</strong>`}</p><p class="sm mut">${o.t}</p></div></button>`;
 }
-function series(p) {
-  const own = a => a === undefined ? 0 : typeof a === 'number' ? a : a.profit - a.exp;
-  if (p === 'y') { const by = {}; for (const k in S.days) by[k.slice(0, 7)] = (by[k.slice(0, 7)] || 0) + own(S.days[k]); return MON.map((m, i) => { const k = S.today.slice(0, 5) + String(i + 1).padStart(2, '0'); return { k, label: m.slice(0, 3), v: rnd(by[k] || 0, 2) }; }); }
-  const m = S.today.slice(0, 8), n = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).getUTCDate();
-  return Array.from({ length: n }, (_, i) => { const k = m + String(i + 1).padStart(2, '0'); return { k, label: i + 1, v: rnd(own(S.days[k]), 2) }; });
-}
+const money = (o, cmp) => curs(o).filter(c => o[c] || (cmp && cmp[c])).map(c => `<div class="it"><strong>${c}</strong><div>${cmp ? `<span class="mut sm">утром ${f(cmp[c] || 0)}</span><br>` : ''}<strong class="${o[c] < 0 ? 'neg' : ''}">${f(o[c])}</strong></div></div>`).join('') || '<div class="it mut">Касса пустая</div>';
 
 /* ---------- экраны ---------- */
-const isOwner = () => S && S.role === 'full';
+const owner = () => S && S.role === 'full';
 function draw() {
   const app = $('#app');
-  if (!S) {
-    $('#nav').hidden = true;
-    app.innerHTML = failed ? `<div class="hero"><p style="margin-bottom:16px">${esc(failed)}</p><button class="main" data-a="reload">Повторить</button></div>` : '<div class="hero mut">Загружаю данные из таблицы…</div>';
-    return;
-  }
-  $('#nav').hidden = !isOwner();
-  let h = DEMO ? '<div class="note">Демо: цифры выдуманные, в таблицу ничего не пишется</div>' : '';
-  if (failed) h += `<div class="note">${esc(failed)}</div>`;
-  else if (stale && busy) h += '<div class="note">Прошлые данные, обновляю…</div>';
-  if (S.warn) h += `<div class="note">${esc(S.warn)}</div>`;
-  const pos = document.activeElement && document.activeElement.id === 'q' ? document.activeElement.selectionStart : null;
-  app.innerHTML = h + (isOwner() ? { home, deals, charts, partners }[tab]() : partnerHome());
-  if (pos !== null && $('#q')) { $('#q').focus(); $('#q').setSelectionRange(pos, pos); }
-  const I = { home: '<path d="M4 11l8-7 8 7v9H4z"/>', deals: '<path d="M4 7h16M4 12h16M4 17h10"/>', charts: '<path d="M5 20V11M12 20V4M19 20v-6"/>', partners: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-4 3-6 6-6s6 2 6 6M16 5a3.5 3.5 0 010 6M18 14c2 1 3 3 3 6"/>' };
+  if (!S) { $('#nav').hidden = true; app.innerHTML = failed ? `<div class="hero"><p style="margin-bottom:16px">${esc(failed)}</p><button class="main" data-a="reload">Повторить</button></div>` : '<div class="hero mut">Загружаю данные из таблицы…</div>'; return; }
+  $('#nav').hidden = !owner();
+  let h = DEMO ? '<div class="note">Демо на примере из ТЗ. В таблицу ничего не пишется</div>' : '';
+  if (failed) h += `<div class="note">${esc(failed)}</div>`; else if (stale && busy) h += '<div class="note">Прошлые данные, обновляю…</div>';
+  app.innerHTML = h + (owner() ? { day: dayView, hist, cash, partners }[tab]() : partnerHome());
+  if (tab === 'day' && owner()) quickView();
+  const I = { day: '<path d="M4 7h16M4 12h16M4 17h10"/>', hist: '<path d="M5 20V11M12 20V4M19 20v-6"/>', cash: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M15 15h3"/>', partners: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-4 3-6 6-6s6 2 6 6M16 5a3.5 3.5 0 010 6M18 14c2 1 3 3 3 6"/>' };
   const b = (k, n) => `<button data-a="tab" data-v="${k}" class="${tab === k ? 'on' : ''}"><svg viewBox="0 0 24 24" aria-hidden="true">${I[k]}</svg>${n}</button>`;
-  $('#nav').innerHTML = `<div>${b('home', 'Главная')}${b('deals', 'Сделки')}<button class="add" data-a="new" aria-label="Новая сделка"><span><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></button>${b('charts', 'Графики')}${b('partners', 'Доли')}</div>`;
+  $('#nav').innerHTML = `<div>${b('day', 'День')}${b('hist', 'История')}<button class="add" data-a="new" aria-label="Новая операция"><span><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></button>${b('cash', 'Касса')}${b('partners', 'Доли')}</div>`;
 }
-function heroHtml(v, prev, vs, title) {
-  const d = v - prev;
-  return `<div class="hero"><span class="mut">${title}</span><b>${sg(v)}<i>CZK</i></b><span class="sm"><span class="${cls(d)}">${sg(d)}</span> <span class="mut">${vs}</span></span></div>`;
+const hero = (v, t, sub) => `<div class="hero"><span class="mut">${t}</span><b class="${v < 0 ? 'neg' : ''}">${sg(v)}<i>CZK</i></b>${sub ? `<span class="sm">${sub}</span>` : ''}</div>`;
+function setup() {
+  const need = !(S.rates.C > 0), empty = !S.ops.length && !Object.keys(S.days).length;
+  if (!need && !empty) return '';
+  return `<div class="sum" style="margin:16px 0"><strong>${need ? 'Сначала задай рабочий курс' : 'Теперь внеси остатки на утро'}</strong><p class="sm mut" style="margin-top:4px">${need ? 'По нему считается прибыль. Менять можно когда угодно.' : 'Сколько сейчас в кассе по каждой валюте.'}</p><button class="main" data-a="${need ? 'rates' : 'open'}">${need ? 'Задать курс' : 'Внести остатки'}</button></div>`;
 }
-function home() {
-  const p = period(per), a = sum(p.from, S.today), b = sum(p.pf, p.pt), open = S.deals.filter(d => d.status === 'open');
-  const worth = Math.max(1, ...CURS.map(c => S.stock[c].cost));
-  return seg('per', PER, per) + heroHtml(a.net, b.net, p.vs, 'Чистый итог') +
-    `<div class="trio"><div><span>Прибыль</span><strong>${f(a.profit)}</strong></div><div><span>Расходы</span><strong>${f(a.exp)}</strong></div><div><span>Сделок</span><strong>${a.n}</strong></div></div>` +
-    (open.length ? `<h2>Ждут перекрытия</h2><div class="list">${open.map(dealRow).join('')}</div>` : '') +
-    `<h2>Запас</h2><div class="list">${CURS.map(c => { const s = S.stock[c]; return `<div class="it" style="display:block"><div class="row"><strong>${c}</strong><strong>${f(s.qty)}</strong></div><div class="row sm mut"><span>${s.qty > 0 ? 'средняя ' + rate(s.avg) : 'пусто'}</span><span>${s.qty > 0 ? f(s.cost) + ' CZK' : ''}</span></div><div class="level"><i style="width:${Math.max(0, s.cost / worth * 100)}%"></i></div></div>`; }).join('')}</div>` +
-    `<h2>Последние сделки</h2>${S.deals.length ? `<div class="list">${S.deals.slice(0, 4).map(dealRow).join('')}</div>` : '<p class="mut">Пока пусто. Нажми плюс внизу, чтобы внести первую.</p>'}` +
-    `<button class="ghost" data-a="reload">${busy ? 'Обновляю…' : 'Обновить'}</button>`;
+function dayView() {
+  const D = dayData(day), ops = S.ops.filter(o => o.d === day && o.k !== 'bal');
+  return `<div class="row daynav"><button data-a="go" data-v="-1" aria-label="Предыдущий день"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><strong>${dayName(day)}</strong><button data-a="go" data-v="1" aria-label="Следующий день" ${day >= S.today ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button></div>` + setup() +
+    hero(D.p - D.e, D.e ? 'Чистый итог дня' : 'Прибыль за день', `<span class="mut">${[D.e ? `прибыль ${f(D.p)}, расходы ${f(D.e)}` : '', D.tl ? `на комиссии ${f(D.tl)}` : ''].filter(Boolean).join(', ')}</span>`) +
+    (S.rates.C > 0 ? `<div class="inp"><input id="quick" value="${esc(quick)}" placeholder="+81.7K Тёма [3567]" aria-label="Быстрая запись" autocomplete="off" autocorrect="off" autocapitalize="off" enterkeyhint="done" style="font-size:18px"></div><div id="qv"></div>` : '') +
+    `<h2>Операции${D.n ? ` <span class="mut" style="font-weight:400">${D.n}: пришло ${D.i}, выдано ${D.o}</span>` : ''}</h2>` +
+    (ops.length ? `<div class="list">${ops.map(opRow).join('')}</div>` : `<p class="mut">${D.n ? 'Загружаю операции…' : 'Операций пока нет.'}</p>`) +
+    `<div class="row"><h2>Остатки</h2><button class="link" data-a="open">Изменить утренние</button></div><div class="list">${money(D.c || {}, D.s || {})}</div>` +
+    (S.undo ? `<button class="ghost" data-a="undo">Отменить: ${esc(S.undo)}</button>` : '') + `<button class="ghost" data-a="reload">${busy ? 'Обновляю…' : 'Обновить'}</button>`;
 }
-function dealRow(d) {
-  const buy = d.side === 'buy';
-  return `<button class="it ${d.status === 'off' ? 'off' : ''}" data-a="deal" data-v="${d.id}"><div><p><span class="${buy ? 'pos' : 'neg'}">${buy ? 'Купил' : 'Продал'}</span> ${f(d.qty)} ${d.cur}</p><p class="sm mut">по ${rate(d.rate)}${d.client ? ' · ' + esc(d.client) : ''}</p></div><div><p class="${d.status === 'done' ? cls(d.profit) : 'mut'}">${d.status === 'open' ? 'Перекрыть' : d.status === 'off' ? 'Отменена' : sg(d.profit)}</p><p class="sm mut">${d.time}</p></div></button>`;
+function refs(w) { // сделки, к которым можно привязать доплату
+  const l = S.ops.filter(o => o.k === 'deal' && !CORE.isBuy(o) && o.d <= day).reverse(), n = w.trim().toLowerCase();
+  return l.filter(o => n && o.w.toLowerCase() === n).concat(l.filter(o => !n || o.w.toLowerCase() !== n)).slice(0, 5);
 }
-function deals() {
-  const q = query.trim().toLowerCase();
-  const list = flt === 'exp' ? [] : S.deals.filter(d => (flt === 'all' || (flt === 'open' ? d.status === 'open' : d.cur === flt)) && (!q || d.client.toLowerCase().includes(q) || String(d.id) === q));
-  const by = {}; list.forEach(d => (by[d.day] = by[d.day] || []).push(d));
-  let body = Object.keys(by).sort().reverse().map(k => `<h2>${dayName(k)}</h2><div class="list">${by[k].map(dealRow).join('')}</div>`).join('');
-  if (flt === 'exp') {
-    const ex = S.exps.filter(x => !q || x.note.toLowerCase().includes(q));
-    body = ex.length ? `<h2>Расходы</h2><div class="list">${ex.map(x => `<button class="it ${x.off ? 'off' : ''}" data-a="exp" data-v="${x.id}"><div><p>${esc(x.note || 'Без описания')}</p><p class="sm mut">${dayName(x.day)}</p></div><div><p>${f(x.amount)} ${x.cur}</p></div></button>`).join('')}</div>` : '';
+function kindPick(o, k, ref) {
+  const out = (o.a1 || o.u) < 0, r = refs(o.w);
+  return `<div class="field"><span>USDT не указан. Что это?</span><div class="chips" style="flex-wrap:wrap">${r.length ? chip('kind', 'extra', 'Доплата к сделке', k === 'extra') : ''}${out ? chip('kind', 'exp', 'Расход', k === 'exp') : ''}${chip('kind', 'move', 'Просто движение', k === 'move')}</div></div>` +
+    (k === 'extra' ? `<div class="field"><span>К какой сделке</span><div class="chips" style="flex-wrap:wrap">${r.map(x => chip('ref', x.id, `#${x.id} ${esc(x.w || 'без имени')} ${sg(x.p + x.ex)}`, x.id === ref)).join('')}</div></div>` : '') +
+    `<p class="sm mut" style="margin-top:10px">${{ extra: 'Вычтется из прибыли этой сделки.', exp: 'Аренда, реклама, такси. Вычтется из итога дня.', move: 'Изменится только остаток, прибыль останется прежней.' }[k] || ''}</p>`;
+}
+function verdict(o, k, ref) { // {html, ok}
+  const l = CORE.legs(o);
+  if (l.length === 2) {
+    if (l[0][0] === l[1][0]) return { html: '<p class="neg">Обе стороны в одной валюте.</p>' };
+    const p = CORE.preview(o, S.lots, S.rates);
+    if (p.err) return { html: `<p class="neg">В кассе нет столько ${p.err}. Сначала запиши покупку.</p>` };
+    if (CORE.isBuy(o)) { const x = o.a1 > 0 ? [o.a1, o.c1, o.a2 || o.u, o.a2 ? o.c2 : 'USDT'] : [o.a2, o.c2, o.a1 || o.u, o.a1 ? o.c1 : 'USDT']; return { ok: true, html: `<div class="row"><span class="mut">Покупка по</span><strong>${f(Math.abs(x[2] / x[0]))} ${x[3]}</strong></div><p class="sm mut">Прибыль появится, когда выдашь ${x[1]} клиенту.</p>` }; }
+    return { ok: true, html: `<div class="row"><span class="mut">Прибыль</span><strong style="font-size:22px" class="${cls(p.p)}">${sg(p.p)} CZK</strong></div>${p.tl ? `<div class="row sm mut"><span>На комиссии</span><span>${f(p.tl)} CZK</span></div>` : ''}` };
   }
-  return `<div class="inp"><input id="q" type="search" placeholder="Клиент или номер сделки" value="${esc(query)}" aria-label="Поиск" style="font-size:17px"></div><div class="chips" style="margin-top:10px">${[['all', 'Все'], ['open', 'Открытые'], ['USDT', 'USDT'], ['EUR', 'EUR'], ['USD', 'USD'], ['exp', 'Расходы']].map(([k, n]) => `<button class="chip ${flt === k ? 'on' : ''}" data-a="flt" data-v="${k}">${n}</button>`).join('')}</div>` +
-    (body || '<p class="mut" style="margin-top:28px">Ничего не нашлось.</p>') + (S.deals.length >= 300 && flt !== 'exp' ? '<p class="sm mut" style="margin-top:16px">Здесь последние 300 сделок. Остальные в таблице.</p>' : '');
+  return { ok: k === 'exp' || k === 'move' || (k === 'extra' && ref), html: '' };
 }
-function charts() {
-  const list = series(chartPer), y = chartPer === 'y';
-  if (!list.some(x => x.k === sel)) sel = y ? S.today.slice(0, 7) : S.today;
-  const cur = list.find(x => x.k === sel), a = sum(y ? S.today.slice(0, 4) + '-01-01' : S.today.slice(0, 8) + '01', S.today);
-  const line = (n, v, max) => `<div class="it" style="display:block"><div class="row"><span>${n}</span><strong class="${cls(v)}">${sg(v)}</strong></div><div class="level"><i style="width:${max ? Math.abs(v) / max * 100 : 0}%${v < 0 ? ';background:var(--sell)' : ''}"></i></div></div>`;
-  const cv = CURS.map(c => a.cur[c] || 0), cm = Math.max(...cv.map(Math.abs)), st = a.profit - a.cover, sm = Math.max(Math.abs(st), Math.abs(a.cover));
-  const dd = y ? [] : S.deals.filter(d => d.day === sel || (d.status === 'done' && d.pday === sel));
-  return seg('cper', [['m', 'Этот месяц'], ['y', 'Этот год']], chartPer) +
-    `<div class="hero" style="padding-bottom:10px"><span class="mut">${y ? MON[+sel.slice(5) - 1][0].toUpperCase() + MON[+sel.slice(5) - 1].slice(1) : dayName(sel)}, чистый итог</span><b>${sg(cur.v)}<i>CZK</i></b></div>` + bars(list, sel) +
-    (dd.length ? `<h2>Сделки за день</h2><div class="list">${dd.map(dealRow).join('')}</div>` : '') +
-    `<h2>Прибыль по валютам</h2><div class="list">${CURS.map((c, i) => line(c, cv[i], cm)).join('')}</div><h2>Откуда прибыль</h2><div class="list">${line('Из запаса', st, sm)}${line('На перекрытии', a.cover, sm)}</div>`;
+function quickView() {
+  const box = $('#qv'); if (!box) return;
+  if (!quick.trim()) { box.innerHTML = '<p class="sm mut" style="margin-top:8px">Плюс: наличные пришли, минус: выдали, в скобках USDT.</p>'; return; }
+  const o = CORE.parseLine(quick);
+  if (!o || o.error) { box.innerHTML = `<p class="sm neg" style="margin-top:8px">${esc(o ? o.error : 'Начни с + или −, затем сумма.')}</p>`; return; }
+  const one = CORE.legs(o).length === 1, v = verdict(o, qkind, qref);
+  const lotIn = one && o.a1 > 0 && !CORE.RATED[o.c1];
+  box.innerHTML = `<div class="sum" style="margin-top:8px"><p><strong>${esc(CORE.line(o))}</strong></p>${lotIn ? `<p class="sm mut">Для ${o.c1} нужна цена покупки. Допиши «за 87600 czk» или внеси через плюс.</p>` : one ? kindPick(o, qkind, qref) : v.html}<button class="main" data-a="qsave" ${v.ok && !lotIn ? '' : 'disabled'}>Записать</button></div>`;
+}
+function hist() {
+  const p = period(per), a = sum(p.from, S.today), b = sum(p.pf, p.pt), y = per === 'y', q = query.trim().toLowerCase();
+  const list = series(y), found = q ? S.ops.filter(o => o.k !== 'bal' && (o.w.toLowerCase().includes(q) || o.note.toLowerCase().includes(q) || String(o.id) === q)).reverse().slice(0, 100) : [];
+  const by = {}; found.forEach(o => (by[o.d] = by[o.d] || []).push(o));
+  const ds = Object.keys(S.days).filter(k => S.days[k].n).sort().reverse();
+  return seg('per', [['w', 'Неделя'], ['m', 'Месяц'], ['y', 'Год']], per) + hero(a.net, 'Чистый итог', `<span class="${cls(a.net - b.net)}">${sg(a.net - b.net)}</span> <span class="mut">${p.vs}</span>`) +
+    `<div class="trio"><div><span>Прибыль</span><strong>${f(a.p)}</strong></div><div><span>Комиссии</span><strong>${f(a.tl)}</strong></div><div><span>Расходы</span><strong>${f(a.e)}</strong></div></div><div style="margin-top:18px">${bars(list)}</div>` +
+    `<div class="inp" style="margin-top:18px"><input id="q" type="search" value="${esc(query)}" placeholder="Найти клиента" aria-label="Найти клиента" style="font-size:17px"></div><div id="hl">${histList(q, by, ds)}</div>`;
+}
+function histList(q, by, ds) {
+  if (q) return Object.keys(by).length ? Object.keys(by).sort().reverse().map(k => `<h2>${dayName(k)}</h2><div class="list">${by[k].map(opRow).join('')}</div>`).join('') : '<p class="mut" style="margin-top:20px">За последние 60 дней не нашлось.</p>';
+  return `<h2>По дням</h2>${ds.length ? `<div class="list">${ds.map(k => `<button class="it" data-a="day" data-v="${k}"><div><p>${dayName(k)}</p><p class="sm mut">операций ${S.days[k].n}</p></div><strong class="${cls(netOf(S.days[k]))}">${sg(netOf(S.days[k]))}</strong></button>`).join('')}</div>` : '<p class="mut">Пока пусто.</p>'}`;
+}
+function series(y) {
+  if (y) { const by = {}; for (const k in S.days) by[k.slice(0, 7)] = (by[k.slice(0, 7)] || 0) + netOf(S.days[k]); return MON.map((m, i) => { const k = S.today.slice(0, 5) + String(i + 1).padStart(2, '0'); return { k, label: m.slice(0, 3), v: by[k] || 0 }; }); }
+  const m = S.today.slice(0, 8), n = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).getUTCDate();
+  return Array.from({ length: n }, (_, i) => { const k = m + String(i + 1).padStart(2, '0'); return { k, label: i + 1, v: netOf(S.days[k]) }; });
+}
+function bars(list) {
+  const W = 360, H = 150, max = Math.max(0, ...list.map(x => x.v)), min = Math.min(0, ...list.map(x => x.v)), sp = max - min || 1, y = v => 6 + (max - v) / sp * (H - 30), w = W / list.length, ev = list.length > 12 ? 5 : 1;
+  return `<svg class="bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="Чистый итог по ${list.length > 12 ? 'дням месяца' : 'месяцам'}"><line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="#454b39"/>` + list.map((x, i) => `<g ${list.length > 12 && x.k <= S.today && owner() ? `data-a="day" data-v="${x.k}"` : ''}><rect x="${i * w}" y="0" width="${w}" height="${H}" fill="transparent"/><rect x="${i * w + w * .16}" y="${y(Math.max(0, x.v))}" width="${w * .68}" height="${Math.max(x.v ? 2 : 0, Math.abs(y(x.v) - y(0)))}" rx="2" fill="${x.v < 0 ? 'var(--sell)' : 'var(--oil)'}"/>${(i + 1) % ev === 0 || !i ? `<text x="${i * w + w / 2}" y="${H - 5}" text-anchor="middle">${x.label}</text>` : ''}</g>`).join('') + '</svg>';
+}
+function cash() {
+  const b = S.bal, lots = Object.keys(S.lots).flatMap(c => S.lots[c].map(l => Object.assign({ c }, l)));
+  const cap = (b.CZK || 0) + (b.USDT || 0) * S.rates.C + (b.EUR || 0) * S.rates.E * S.rates.C + lots.reduce((a, l) => a + l.cost, 0);
+  return setup() + hero(cap, 'Капитал по рабочему курсу').replace('+', '') + `<div class="list">${money(b)}</div>` +
+    (lots.length ? `<h2>Куплено и ждёт клиента</h2><div class="list">${lots.map(l => `<div class="it"><div><p><strong>${f(l.q)}</strong> ${l.c}</p><p class="sm mut">${dayName(l.d)}, по ${f(l.cost / l.q)} CZK</p></div><strong>${f(l.cost)} CZK</strong></div>`).join('')}</div>` : '') +
+    `<h2>Рабочий курс</h2><button class="list" style="display:block;width:100%" data-a="rates"><div class="it"><span>1 USDT</span><strong>${S.rates.C || '…'} CZK</strong></div><div class="it"><span>1 EUR</span><strong>${S.rates.E || '…'} USDT</strong></div></button><button class="main" data-a="rates">Сменить курс</button><button class="ghost" data-a="open">Изменить остатки на утро</button>`;
 }
 function partners() {
-  const p = period(per), a = sum(p.from, S.today);
-  const names = [...new Set([...S.shares.map(x => x.n), ...Object.keys(a.partners)])];
-  return seg('per', PER, per) + `<h2>После расходов</h2><div class="list">${names.map(n => { const s = S.shares.find(x => x.n === n); return `<div class="it"><div><p>${esc(n)}</p><p class="sm mut">${s ? s.p + '% сейчас' : 'сейчас не участвует'}</p></div><div><strong class="${cls(a.partners[n] || 0)}">${sg(a.partners[n] || 0)}</strong></div></div>`; }).join('')}</div><button class="main" data-a="edit">Изменить доли</button><p class="sm mut" style="margin-top:12px">Новые доли действуют с сегодняшнего дня. Уже внесённые сделки не меняются.</p>`;
+  const p = period(per), a = sum(p.from, S.today), names = [...new Set([...S.shares.map(x => x.n), ...Object.keys(a.sh)])];
+  return seg('per', [['w', 'Неделя'], ['m', 'Месяц'], ['y', 'Год']], per) + `<h2>После расходов</h2><div class="list">${names.map(n => { const s = S.shares.find(x => x.n === n); return `<div class="it"><div><p>${esc(n)}</p><p class="sm mut">${s ? s.p + '% сейчас' : 'сейчас не участвует'}</p></div><strong class="${cls(a.sh[n] || 0)}">${sg(a.sh[n] || 0)}</strong></div>`; }).join('')}</div><button class="main" data-a="edit">Изменить доли</button><p class="sm mut" style="margin-top:12px">Новые доли действуют для новых операций. Записанные раньше не меняются.</p>`;
 }
-function partnerHome() {
-  const p = period(per);
-  const l = series('m');
-  return seg('per', PER, per) + heroHtml(sum(p.from, S.today).own, sum(p.pf, p.pt).own, p.vs, esc(S.name) + ', доля после расходов') + bars(l, null) + `<button class="ghost" data-a="reload">Обновить</button>`;
-}
+function partnerHome() { const p = period(per), a = sum(p.from, S.today).net; return seg('per', [['w', 'Неделя'], ['m', 'Месяц'], ['y', 'Год']], per) + hero(a, esc(S.name) + ', доля после расходов') + bars(series(false)) + '<button class="ghost" data-a="reload">Обновить</button>'; }
 
 /* ---------- карточки поверх ---------- */
-function open_(html, name) { const s = $('#sheet'); sheet = name; s.innerHTML = `<div>${html}</div>`; s.hidden = false; s.scrollTop = 0; document.body.style.overflow = 'hidden'; try { TG.BackButton.show(); } catch (e) {} }
-function close_() { $('#sheet').hidden = true; sheet = null; document.body.style.overflow = ''; try { TG.BackButton.hide(); } catch (e) {} }
-const head = t => `<div class="head"><h1>${t}</h1><button data-a="x">Закрыть</button></div>`;
-const field = (id, label, val, o = {}) => `<label class="field"><span>${label}</span><div class="inp"><input id="${id}" ${o.text ? 'autocapitalize="off" autocorrect="off"' : 'inputmode="decimal"'} autocomplete="off" value="${esc(val)}" placeholder="${o.ph || ''}">${o.after || ''}</div></label>`;
-
-function showDeal(id) {
-  const d = S.deals.find(x => x.id == id); if (!d) return;
-  const r = [['Когда', dayName(d.day) + ', ' + d.time], ['Клиент', d.client || 'не указан'], ['Курс', rate(d.rate)], ['Сумма', f(d.czk) + ' CZK']];
-  if (Math.abs(d.rounding) >= .005) r.push(['Округление', sg(d.rounding) + ' CZK']);
-  if (d.stockQty) r.push(['Через запас', f(d.stockQty) + ' ' + d.cur]);
-  if (d.coverQty) r.push(['Через поставщика', f(d.coverQty) + ' ' + d.cur + (d.coverRate ? ' по ' + rate(d.coverRate) : '')]);
-  if (d.status === 'done') r.push(['Прибыль', sg(d.profit) + ' CZK']);
-  r.push(['Доли', d.shares], ['Внёс', d.user]);
-  open_(head(`${d.side === 'buy' ? 'Купил' : 'Продал'} ${f(d.qty)} ${d.cur}`) + `<p class="mut" style="margin-bottom:12px">Сделка #${d.id}${d.status === 'off' ? ', отменена' : ''}</p><dl class="dl">${r.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>` +
-    (d.status === 'open' ? field('cr', `Курс поставщика за ${f(d.coverQty)} ${d.cur}`, '', { ph: rate(d.rate), after: '<em>CZK</em>' }) + `<button class="main" data-a="close" data-v="${d.id}">Перекрыть</button>` : '') +
-    (d.status !== 'off' ? `<button class="ghost neg" data-a="cancel" data-v="${d.id}">Отменить сделку</button>` : ''), 'deal');
+function open_(html, name) { const s = $('#sheet'), same = sheet === name && !s.hidden, top = s.scrollTop; sheet = name; s.innerHTML = `<div>${html}</div>`; s.hidden = false; s.scrollTop = same ? top : 0; document.body.style.overflow = 'hidden'; try { TG.BackButton.show(); } catch (e) {} }
+function close_() { $('#sheet').hidden = true; sheet = null; P = null; F = null; force = false; document.body.style.overflow = ''; try { TG.BackButton.hide(); } catch (e) {} }
+function showOp(id) {
+  const o = S.ops.find(x => x.id == id); if (!o) return;
+  const r = [['Когда', dayName(o.d) + ', ' + o.t], ['Клиент', o.w || 'не указан']];
+  if (o.a1) r.push([o.a1 > 0 ? 'Получили' : 'Выдали', f(Math.abs(o.a1)) + ' ' + o.c1]);
+  if (o.a2) r.push([o.a2 > 0 ? 'Получили' : 'Выдали', f(Math.abs(o.a2)) + ' ' + o.c2]);
+  if (o.u) r.push([o.u > 0 ? 'Получили' : 'Отдали', f(Math.abs(o.u)) + ' USDT']);
+  if (o.k !== 'move' && !CORE.isBuy(o)) { if (Math.abs(o.tl) >= .005) r.push(['По расчёту', sg(o.raw) + ' CZK'], ['На комиссии', sg(o.tl) + ' CZK']); r.push(['Прибыль', sg(o.p) + ' CZK']); }
+  if (o.ex) r.push(['Доплаты', sg(o.ex) + ' CZK'], ['Итого', sg(o.p + o.ex) + ' CZK']);
+  if (o.k === 'extra') r.push(['Доплата к', '#' + o.ref]);
+  r.push(['Курс', `${o.rc} CZK · ${o.re} USDT/EUR`]);
+  if (o.note) r.push(['Примечание', o.note]);
+  r.push(['Доли', CORE.shares(o.sh).map(x => x.n + ' ' + x.p + '%').join(', ')], ['Внёс', o.by]);
+  open_(head('Операция #' + o.id) + `<dl class="dl">${r.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl><button class="main" data-a="editop" data-v="${o.id}">Исправить</button><button class="ghost neg" data-a="del" data-v="${o.id}">Удалить</button>`, 'op');
   F = { rid: rid() };
 }
-function showExp(id) {
-  const x = S.exps.find(e => e.id == id); if (!x) return;
-  open_(head('Расход') + `<dl class="dl"><dt>Когда</dt><dd>${dayName(x.day)}</dd><dt>Сумма</dt><dd>${f(x.amount)} ${x.cur}</dd>${x.cur !== 'CZK' ? `<dt>В кронах</dt><dd>${f(x.czk)}</dd>` : ''}<dt>За что</dt><dd>${esc(x.note || 'не указано')}</dd></dl>` + (x.off ? '<p class="mut" style="margin-top:12px">Отменён</p>' : `<button class="ghost neg" data-a="cancel" data-v="р${x.id}">Отменить расход</button>`), 'exp');
-  F = { rid: rid() };
+/* форма операции: что двигалось и что взамен */
+function newForm(o) {
+  F = { id: 0, rid: rid(), sign: 1, amount: '', cur: 'CZK', other: 'USDT', amount2: '', w: '', note: '', price: '', k: '', ref: 0 };
+  if (o) Object.assign(F, { id: o.id, sign: (o.a1 || o.u) > 0 ? 1 : -1, amount: String(Math.abs(o.a1 || o.u)), cur: o.a1 ? o.c1 : 'USDT', other: o.a1 && o.u ? 'USDT' : o.a2 ? o.c2 : '', amount2: String(Math.abs((o.a1 && o.u) || o.a2) || ''), w: o.w, note: o.note, price: o.pr ? String(o.pr) : '', k: o.k, ref: o.ref });
+  form();
 }
-
-/* ---------- форма сделки ---------- */
-function newForm(kind) { F = { kind: kind || 'buy', cur: 'USDT', fixed: 'qty', amount: '', rate: '', client: '', value: null, own: false, ownText: '', mode: '', cover: '', ecur: 'CZK', note: '', shares: S.shares.map(x => ({ n: x.n, p: String(x.p) })), sh: false, rid: rid() }; form(); }
+function formOp() {
+  const a = CORE.parseNum(F.amount), b = F.other ? CORE.parseNum(F.amount2) : 0, o = { a1: 0, c1: '', a2: 0, c2: '', u: 0, w: F.w, note: F.note, k: F.k, ref: F.ref, pr: CORE.parseRate(F.price) || 0 };
+  if (!(a > 0) || (F.other && !(b > 0))) return null;
+  const put = (c, v) => { if (c === 'USDT') o.u = v; else if (!o.a1) { o.a1 = v; o.c1 = c; } else { o.a2 = v; o.c2 = c; } };
+  put(F.cur, F.sign * a); if (F.other) put(F.other, -F.sign * b);
+  return o;
+}
 function form() {
-  const k = seg('kind', [['buy', 'Купил'], ['sell', 'Продал'], ['exp', 'Расход']], F.kind);
-  if (F.kind === 'exp') {
-    open_(head('Новая запись') + k + `<div class="chips" style="margin-top:14px">${['CZK', ...CURS].map(c => `<button class="chip ${F.ecur === c ? 'on' : ''}" data-a="ecur" data-v="${c}">${c}</button>`).join('')}</div>` + field('amount', 'Сумма', F.amount, { ph: '5000', after: `<em>${F.ecur}</em>` }) + field('note', 'За что', F.note, { text: 1, ph: 'аренда' }) + (F.ecur !== 'CZK' ? `<p class="sm mut" style="margin-top:10px">Спишется из запаса. Сейчас там ${f(S.stock[F.ecur].qty)} ${F.ecur}.</p>` : '') + '<button class="main" data-a="saveExp">Сохранить расход</button>', 'form');
-    return;
-  }
-  const u = F.fixed === 'qty' ? F.cur : 'CZK';
-  const clients = [...new Set(S.deals.map(d => d.client).filter(Boolean))].slice(0, 6);
-  open_(head('Новая запись') + k + `<div class="chips" style="margin-top:14px">${CURS.map(c => `<button class="chip ${F.cur === c ? 'on' : ''}" data-a="cur" data-v="${c}">${c}</button>`).join('')}</div>` +
-    field('amount', 'Сумма', F.amount, { ph: '1000', after: [F.cur, 'CZK'].map(c => `<button type="button" class="${u === c ? 'on' : ''}" data-a="unit" data-v="${c === 'CZK' ? 'czk' : 'qty'}">${c}</button>`).join('') }) +
-    field('rate', `Курс, крон за 1 ${F.cur}`, F.rate, { ph: S.stock[F.cur].qty > 0 ? rate(S.stock[F.cur].avg) : '20.80' }) +
-    field('client', 'Клиент, можно не указывать', F.client, { text: 1, ph: '@ник' }) +
-    (clients.length ? `<div class="chips" style="margin-top:8px">${clients.map(c => `<button class="chip" data-a="cl" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : '') +
-    '<div id="calc"></div>', 'form');
-  calc();
+  const all = ['CZK', 'EUR', 'USD', 'USDT', 'GBP', 'PLN', 'CHF'], main = all.slice(0, 4), show = c => main.includes(c) || c === F.cur || c === F.other || F.more, names = [...new Set(S.ops.slice().reverse().map(o => o.w).filter(Boolean))].slice(0, 8);
+  open_(head(F.id ? 'Исправить #' + F.id : day === S.today ? 'Новая операция' : 'Операция за ' + dayName(day)) + seg('sign', [['1', 'Получили'], ['-1', 'Выдали']], String(F.sign)) +
+    field('amount', 'Сумма, можно 81.7K', F.amount, { mode: 'text', ph: '20000', after: F.cur }) + `<div class="chips" style="margin-top:8px">${all.filter(show).map(c => chip('cur', c, c, c === F.cur)).join('')}${F.more ? '' : chip('more', 1, 'Ещё')}</div>` +
+    `<div class="field"><span>Взамен ${F.sign > 0 ? 'отдали' : 'получили'}</span><div class="chips">${all.filter(c => show(c) && c !== F.cur).map(c => chip('other', c, c, c === F.other)).join('')}${chip('other', '', 'Ничего', !F.other)}</div></div>` +
+    (F.other ? field('amount2', 'Сколько ' + F.other, F.amount2, { mode: 'text', ph: '3567', after: F.other }) : '') +
+    field('w', 'Клиент', F.w, { text: 1, ph: 'Тёма' }) + (names.length && !F.id ? `<div class="chips" style="margin-top:8px">${names.map(n => chip('who', n, esc(n))).join('')}</div>` : '') +
+    field('note', 'Примечание, можно не писать', F.note, { text: 1 }) + '<div id="fv"></div>', 'form');
+  formView();
 }
-function roundBy(x, step, dir) { const q = x / step; return rnd((dir === 'вниз' ? Math.floor(q + 1e-9) : dir === 'вверх' ? Math.ceil(q - 1e-9) : Math.round(q)) * step, 6); }
-function compute() { // тот же расчёт, что в скрипте; окончательно считает скрипт
-  const amount = num(F.amount), r = numR(F.rate), buy = F.kind === 'buy', qf = F.fixed === 'qty';
-  if (!(amount > 0) || !(r > 0)) return null;
-  const c = qf ? amount * r : amount / r, rc = qf ? 'CZK' : F.cur, step = S.steps[rc], out = buy === qf;
-  let def = roundBy(c, step, out ? S.dirOut : S.dirIn); if (!(def > 0)) def = rnd(c, 2);
-  const opts = [...new Set([def, roundBy(c, step, 'вниз'), roundBy(c, step * 10, 'вниз'), roundBy(c, step, ''), rnd(c, 2)])].filter(v => v > 0 && Math.abs(v / c - 1) <= .05 || v === def).sort((a, b) => a - b);
-  const v = F.own ? num(F.ownText) : F.value !== null && opts.includes(F.value) ? F.value : def;
-  const qty = qf ? amount : v, czk = qf ? v : amount, s = S.stock[F.cur];
-  let modes;
-  if (buy) modes = [['stock', 'В запас'], ['now', 'Перекрыть сейчас'], ['later', 'Перекрою позже']];
-  else if (s.qty + 1e-6 >= qty) modes = [['stock', 'Из запаса'], ['now', 'Перекрыть сейчас'], ['later', 'Перекрою позже']];
-  else if (s.qty > 1e-6) modes = [['mixnow', `${f(s.qty)} из запаса, остальное сейчас`], ['mixlater', `${f(s.qty)} из запаса, остальное позже`], ['now', 'Всё сейчас'], ['later', 'Всё позже']];
-  else modes = [['now', 'Перекрыть сейчас'], ['later', 'Перекрою позже']];
-  let mode = modes.some(m => m[0] === F.mode) ? F.mode : modes[0][0] === 'stock' ? 'stock' : '';
-  const sq = mode === 'stock' ? qty : /^mix/.test(mode) ? Math.min(qty, s.qty) : 0, cq = qty - sq, cr = numR(F.cover);
-  const cost = buy ? sq * r : Math.abs(sq - s.qty) < 1e-6 ? s.cost : sq * s.avg;
-  const need = cq > 1e-6 && /now/.test(mode), later = /later/.test(mode);
-  const profit = !mode || later || (need && !(cr > 0)) ? null : buy ? cost + (need ? cq * cr : 0) - czk : czk - cost - (need ? cq * cr : 0);
-  return { amount, r, c, rc, opts, v, qty, czk, modes, mode, sq, cq, cr, need, later, profit, badOwn: F.own && (!(v > 0) || Math.abs(v / c - 1) > .05), round: buy ? qty * r - czk : czk - qty * r, far: s.qty > 0 && Math.abs(r / s.avg - 1) > .1 };
+function formView() {
+  const box = $('#fv'); if (!box) return;
+  const o = formOp(), sgn = { a1: F.sign, w: F.w }, lotIn = !F.other && F.sign > 0 && !CORE.RATED[F.cur];
+  const v = o ? verdict(o, F.k, F.ref) : { html: '' }, keep = document.activeElement && document.activeElement.id === 'price', pos = keep ? document.activeElement.selectionStart : 0;
+  const bad = [F.amount, F.other ? F.amount2 : ''].find(x => x && isNaN(CORE.parseNum(x)));
+  box.innerHTML = (F.other ? '' : kindPick(sgn, F.k, F.ref)) + (lotIn ? field('price', `Цена, крон за 1 ${F.cur}`, F.price, { ph: '22.46', after: 'CZK' }) : '') +
+    (bad ? `<p class="sm neg" style="margin-top:12px">Не понял «${esc(bad)}». Напиши 1300 или 1.3K.</p>` : '') +
+    (F.id && F.other ? '<p class="sm mut" style="margin-top:14px">Прибыль пересчитаю после сохранения.</p>' : v.html ? `<div class="sum">${v.html}</div>` : '') +
+    `<button class="main" data-a="save" ${o && (v.ok || (F.id && F.other)) && (!lotIn || o.pr > 0) ? '' : 'disabled'}>${F.id ? 'Сохранить правку' : 'Записать'}</button>`;
+  if (keep && $('#price')) { $('#price').focus(); $('#price').setSelectionRange(pos, pos); }
 }
-function calc() {
-  const box = $('#calc'); if (!box) return;
-  const x = compute(), buy = F.kind === 'buy';
-  if (!x) { box.innerHTML = `<p class="mut sm" style="margin-top:18px">${/^[1-9]\d{0,2}[.,]\d{3}$/.test(F.amount.trim()) ? 'Напиши сумму без разделителя тысяч: 1000, а не 1,000.' : 'Введи сумму и курс, посчитаю остальное.'}</p>`; return; }
-  const keepId = document.activeElement && box.contains(document.activeElement) ? document.activeElement.id : null, cp = keepId ? document.activeElement.selectionStart : 0;
-  const chip = (a, v, t, on) => `<button class="chip ${on ? 'on' : ''}" data-a="${a}" data-v="${v}">${t}</button>`;
-  const okS = Math.abs(F.shares.reduce((a, s) => a + (numR(s.p) || 0), 0) - 100) < .001;
-  box.innerHTML = `<div class="field"><span>${F.fixed === 'qty' ? (buy ? 'Отдаю клиенту' : 'Получаю от клиента') : (buy ? 'Получаю от клиента' : 'Отдаю клиенту')}, ${x.rc}</span><div class="chips" style="flex-wrap:wrap">${x.opts.map(v => chip('val', v, f(v), !F.own && v === x.v)).join('')}${chip('own', 1, 'Своя сумма', F.own)}</div></div>` +
-    (F.own ? field('ownText', `Фактическая сумма (по расчёту ${f(x.c)})`, F.ownText, { after: `<em>${x.rc}</em>` }) : '') +
-    `<div class="field"><span>${buy ? 'Куда валюта' : 'Откуда валюта'}</span><div class="chips" style="flex-wrap:wrap">${x.modes.map(m => chip('mode', m[0], m[1], m[0] === x.mode)).join('')}</div></div>` +
-    (x.need ? field('cover', `Курс поставщика за ${f(x.cq)} ${F.cur}`, F.cover, { ph: rate(x.r), after: '<em>CZK</em>' }) : '') +
-    (F.shares.length > 1 ? (F.sh ? F.shares.map((s, i) => field('s' + i, esc(s.n), s.p, { after: '<em>%</em>' })).join('') + (okS ? '' : '<p class="sm neg" style="margin-top:8px">Сумма долей должна быть 100%</p>') : `<button class="ghost" data-a="sh">Доли: ${F.shares.map(s => esc(s.n) + ' ' + s.p + '%').join(', ')}. Изменить</button>`) : '') +
-    `<div class="sum"><div class="row"><span class="mut">${buy ? 'Получаю' : 'Отдаю'}</span><span>${f(x.qty)} ${F.cur}</span></div><div class="row"><span class="mut">${buy ? 'Отдаю' : 'Получаю'}</span><span>${f(x.czk)} CZK</span></div>${Math.abs(x.round) >= .005 ? `<div class="row"><span class="mut">Округление</span><span>${sg(x.round)} CZK</span></div>` : ''}<div class="row"><span class="mut">Прибыль</span><strong style="font-size:22px" class="${x.profit === null ? '' : cls(x.profit)}">${x.profit === null ? (x.later ? 'после перекрытия' : '…') : sg(x.profit) + ' CZK'}</strong></div></div>` +
-    (x.far ? '<p class="sm neg" style="margin-top:10px">Курс отличается от средней цены запаса больше чем на 10%. Проверь.</p>' : '') + (x.badOwn && F.ownText ? '<p class="sm neg" style="margin-top:10px">Отличается от расчёта больше чем на 5%. Проверь сумму или курс.</p>' : '') +
-    `<button class="main ${F.kind}" data-a="save" ${!x.mode || x.badOwn || (x.need && !(x.cr > 0)) || !okS ? 'disabled' : ''}>${buy ? 'Сохранить покупку' : 'Сохранить продажу'}</button>`;
-  if (keepId && $('#' + keepId)) { const e = $('#' + keepId); e.focus(); e.setSelectionRange(cp, cp); }
+function ratesForm() {
+  F = { rid: rid() };
+  const n = S.ops.filter(o => o.d === S.today && o.k !== 'bal').length;
+  open_(head('Рабочий курс') + field('rC', '1 USDT, сколько крон', S.rates.C || '', { ph: '22.5', after: 'CZK' }) + field('rE', '1 EUR, сколько USDT', S.rates.E || '', { ph: '1.07604', after: 'USDT' }) +
+    (n ? `<label class="chk"><input type="checkbox" id="rec"> Пересчитать и сегодняшние операции (${n})</label>` : '') + '<p class="sm mut" style="margin-top:12px">Курс действует, пока не сменишь. Прошлые дни не пересчитываются.</p><button class="main" data-a="srates">Сохранить курс</button>', 'rates');
 }
-
-/* ---------- доли ---------- */
+function openForm() {
+  const s = dayData(day).s || {}, c = [...new Set(['CZK', 'EUR', 'USD', 'USDT', ...Object.keys(s)])]; F = { rid: rid(), s, c };
+  open_(head('Остатки на утро, ' + dayName(day).toLowerCase()) + '<p class="sm mut">Обычно переносятся сами со вчерашнего вечера. Меняй, только если внёс или забрал деньги либо нашёл расхождение.</p>' +
+    c.map(x => field('b' + x, x, s[x] ? String(s[x]) : '', { mode: 'text', ph: '0' }) + (CORE.RATED[x] ? '' : `<div class="lp" id="lp${x}" hidden>${field('p' + x, `По сколько крон купили 1 ${x}`, '', { ph: '22.46', after: 'CZK' })}</div>`)).join('') + '<button class="main" data-a="sopen">Сохранить остатки</button>', 'open');
+}
 function editShares() {
-  if (!P) P = S.shares.map(x => ({ n: x.n, p: x.p, old: true }));
-  const t = rnd(P.reduce((a, x) => a + (+x.p || 0), 0), 2);
-  open_(head('Доли партнёров') + P.map((x, i) => `<div class="field">${x.old ? `<div class="row"><strong>${esc(x.n)}</strong><strong id="pv${i}">${x.p}%</strong></div>` : `<div class="row"><div class="inp" style="flex:1"><input id="pn${i}" value="${esc(x.n)}" placeholder="Имя партнёра" aria-label="Имя партнёра"></div><strong id="pv${i}">${x.p}%</strong></div>`}<input type="range" id="pr${i}" min="0" max="100" step="1" value="${x.p}" aria-label="Доля ${esc(x.n)}"></div>`).join('') +
+  if (!P) { P = S.shares.map(x => ({ n: x.n, p: x.p, old: true })); P.rid = rid(); }
+  const t = Math.round(P.reduce((a, x) => a + +x.p, 0) * 100) / 100;
+  open_(head('Доли партнёров') + P.map((x, i) => `<div class="field"><div class="row">${x.old ? `<strong>${esc(x.n)}</strong>` : `<div class="inp" style="flex:1"><input id="pn${i}" value="${esc(x.n)}" placeholder="Имя партнёра" aria-label="Имя партнёра"></div>`}<strong id="pv${i}">${x.p}%</strong></div><input type="range" id="pr${i}" min="0" max="100" value="${x.p}" aria-label="Доля"></div>`).join('') +
     `<button class="ghost" data-a="addP">Добавить партнёра</button><p id="ptot" class="${t === 100 ? 'mut' : 'neg'}" style="text-align:center;margin-top:8px">Всего ${t}%${t === 100 ? '' : ', нужно 100%'}</p><button class="main" id="psave" data-a="saveP" ${t === 100 ? '' : 'disabled'}>Сохранить доли</button>`, 'shares');
 }
 
 /* ---------- события ---------- */
+async function goDay(k) { day = k; tab = 'day'; quick = ''; draw(); scrollTo(0, 0); const D = S.days[k]; if (D && D.n && !S.ops.some(o => o.d === k && o.k !== 'bal') && !busy) await load(); }
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]'); if (!b || b.disabled) return;
-  const a = b.dataset.a, v = b.dataset.v;
-  try { TG.HapticFeedback.selectionChanged(); } catch (x) {}
+  const a = b.dataset.a, v = b.dataset.v, done = async body => { if (await act(body, b)) { close_(); draw(); } };
   switch (a) {
-    case 'tab': tab = v; query = ''; draw(); scrollTo(0, 0); break;
+    case 'tab': tab = v; query = ''; if (v === 'day') day = S.today; draw(); scrollTo(0, 0); break;
+    case 'go': { const k = add(day, +v); if (k <= S.today) goDay(k); break; }
+    case 'day': goDay(v); break;
     case 'per': per = v; draw(); break;
-    case 'cper': chartPer = v; sel = null; draw(); break;
-    case 'bar': if (isOwner()) { sel = v; draw(); } break;
-    case 'flt': flt = v; draw(); break;
     case 'reload': if (!busy) { stale = !!S; load(); } break;
-    case 'deal': showDeal(v); break;
-    case 'exp': showExp(v); break;
-    case 'x': if (!busy) { P = null; close_(); } break;
-    case 'new': newForm(); break;
-    case 'kind': F.kind = v; F.mode = ''; F.value = null; form(); break;
-    case 'cur': F.cur = v; F.mode = ''; F.value = null; F.rate = ''; form(); break;
-    case 'ecur': F.ecur = v; form(); break;
-    case 'unit': F.fixed = v; F.value = null; F.own = false; form(); break;
-    case 'cl': F.client = v; $('#client').value = v; break;
-    case 'val': F.value = +v; F.own = false; calc(); break;
-    case 'own': F.own = true; F.ownText = ''; calc(); $('#ownText').focus(); break;
-    case 'mode': F.mode = v; calc(); if ($('#cover')) $('#cover').focus(); break;
-    case 'sh': F.sh = true; calc(); break;
-    case 'save': {
-      const x = compute(); if (!x) break;
-      const body = { action: 'deal', rid: F.rid, side: F.kind, cur: F.cur, fixed: F.fixed, amount: x.amount, rate: x.r, client: F.client, value: x.v, mode: x.mode, seen: x.sq, coverRate: x.need ? x.cr : 0 };
-      if (F.sh) body.shares = F.shares.filter(s => numR(s.p) > 0).map(s => s.n + ' ' + numR(s.p)).join(', ');
-      if (await act(body, b)) { close_(); draw(); } else if (sheet === 'form') calc();
-      break;
+    case 'op': showOp(v); break;
+    case 'x': if (!busy) close_(); break;
+    case 'new': if (!(S.rates.C > 0)) { ratesForm(); break; } newForm(); break;
+    case 'editop': newForm(S.ops.find(o => o.id == v)); break;
+    case 'sign': F.sign = +v; form(); break;
+    case 'cur': F.cur = v; if (F.other === v) { F.other = v === 'USDT' ? 'CZK' : 'USDT'; } form(); break;
+    case 'other': F.other = v; if (v) F.k = ''; form(); break;
+    case 'more': F.more = 1; form(); break;
+    case 'who': F.w = v; $('#w').value = v; formView(); break;
+    case 'kind': if (sheet === 'form') { F.k = v; if (v === 'extra' && !F.ref) F.ref = (refs(F.w)[0] || {}).id || 0; formView(); } else { qkind = v; if (v === 'extra') qref = (refs(CORE.parseLine(quick).w)[0] || {}).id || 0; quickView(); } break;
+    case 'ref': if (sheet === 'form') { F.ref = +v; formView(); } else { qref = +v; quickView(); } break;
+    case 'qsave': { const o = CORE.parseLine(quick); if (!o || o.error) break; o.k = qkind; o.ref = qref; if (await act({ action: 'add', rid: qrid + (force ? 'f' : ''), day, op: o }, b)) { quick = ''; qkind = ''; qref = 0; qrid = rid(); draw(); } break; }
+    case 'save': { const o = formOp(); if (o) await done(F.id ? { action: 'edit', rid: F.rid, id: F.id, op: o } : { action: 'add', rid: F.rid + (force ? 'f' : ''), day, op: o }); break; }
+    case 'del': if (!b.dataset.sure) { b.dataset.sure = 1; const o = S.ops.find(x => x.id == v); b.textContent = (o && o.ex ? 'Удалить вместе с доплатой?' : 'Точно удалить?') + ' Нажми ещё раз'; break; } await done({ action: 'del', rid: F.rid, id: +v }); break;
+    case 'undo': if (!b.dataset.sure) { b.dataset.sure = 1; b.dataset.rid = rid(); b.textContent = 'Точно отменить? Нажми ещё раз'; break; } if (await act({ action: 'undo', rid: b.dataset.rid }, b)) draw(); break;
+    case 'rates': ratesForm(); break;
+    case 'srates': { const C = CORE.parseRate($('#rC').value), E = CORE.parseRate($('#rE').value); if (!(C > 0) || !(E > 0)) { toast('Впиши оба курса числом.', true); break; } await done({ action: 'rates', rid: F.rid, C, E, recalc: !!($('#rec') && $('#rec').checked) }); break; }
+    case 'open': if (!(S.rates.C > 0)) { ratesForm(); break; } openForm(); break;
+    case 'sopen': {
+      const bal = {}, price = {}; let bad = '';
+      F.c.forEach(c => { const t = $('#b' + c).value.trim(), n = t ? CORE.parseNum(t) : 0; if (isNaN(n)) bad = bad || 'Не понял остаток ' + c + ': «' + t + '».'; if (n !== (F.s[c] || 0)) bal[c] = n; if (!CORE.RATED[c] && n > (F.s[c] || 0)) { price[c] = CORE.parseRate($('#p' + c).value); if (!(price[c] > 0)) bad = bad || 'Впиши, по сколько крон купили ' + c + '.'; } });
+      if (bad) { toast(bad, true); break; } await done({ action: 'open', rid: F.rid, day, bal, price }); break;
     }
-    case 'saveExp': {
-      const n = num(F.amount); if (!(n > 0)) { toast('Впиши сумму числом, без разделителя тысяч.', true); break; }
-      if (await act({ action: 'expense', rid: F.rid, amount: n, cur: F.ecur, note: F.note }, b)) { close_(); draw(); } break;
-    }
-    case 'close': {
-      const n = numR($('#cr').value); if (!(n > 0)) { toast('Впиши курс поставщика, например 20.90', true); break; }
-      if (await act({ action: 'close', rid: F.rid, id: +v, rate: n }, b)) { close_(); draw(); } break;
-    }
-    case 'cancel':
-      if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Точно отменить? Нажми ещё раз'; break; }
-      if (await act({ action: 'cancel', rid: F.rid, ref: v }, b)) { close_(); draw(); } break;
     case 'edit': P = null; editShares(); break;
     case 'addP': P.push({ n: '', p: 0 }); editShares(); break;
-    case 'saveP': {
-      const l = P.filter(x => +x.p > 0).map(x => ({ n: x.n.replace(/[,;:]/g, ' ').trim(), p: x.p }));
-      if (l.some(x => !x.n)) { toast('Впиши имя партнёра.', true); break; }
-      P.rid = P.rid || rid();
-      if (await act({ action: 'partners', rid: P.rid + l.map(x => x.p).join('-'), shares: l.map(x => x.n + ' ' + x.p).join(', ') }, b)) { P = null; close_(); draw(); } break;
-    }
+    case 'saveP': { const l = P.filter(x => +x.p > 0).map(x => ({ n: x.n.replace(/[,;:]/g, ' ').trim(), p: x.p })); if (l.some(x => !x.n)) { toast('Впиши имя партнёра.', true); break; } await done({ action: 'partners', rid: P.rid + l.map(x => x.p).join('-'), shares: l.map(x => x.n + ' ' + x.p).join(', ') }); break; }
   }
 });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'quick') { const b = $('[data-a=qsave]'); if (b && !b.disabled) { e.target.blur(); b.click(); } } });
 document.addEventListener('input', e => {
   const t = e.target, id = t.id;
-  if (id === 'q') { query = t.value; draw(); return; }
+  if (id === 'quick') { quick = t.value; qkind = ''; qref = 0; force = false; quickView(); return; }
+  if (id === 'q') { query = t.value; const p = t.selectionStart; draw(); const n = $('#q'); n.focus(); n.setSelectionRange(p, p); return; }
   if (P && /^p[rn]\d+$/.test(id)) {
-    const x = P[+id.slice(2)];
-    if (id[1] === 'n') { x.n = t.value; return; }
-    x.p = +t.value; const i = +id.slice(2);
-    if (P.length === 2) { const o = 1 - i; P[o].p = 100 - x.p; $('#pr' + o).value = P[o].p; $('#pv' + o).textContent = P[o].p + '%'; }
-    $('#pv' + i).textContent = x.p + '%';
-    const s = rnd(P.reduce((a, y) => a + +y.p, 0), 2), ok = s === 100;
+    const i = +id.slice(2), x = P[i]; if (id[1] === 'n') { x.n = t.value; return; }
+    x.p = +t.value; if (P.length === 2) { const o = 1 - i; P[o].p = 100 - x.p; $('#pr' + o).value = P[o].p; $('#pv' + o).textContent = P[o].p + '%'; }
+    $('#pv' + i).textContent = x.p + '%'; const s = P.reduce((a, y) => a + +y.p, 0), ok = Math.abs(s - 100) < .001;
     $('#ptot').textContent = `Всего ${s}%${ok ? '' : ', нужно 100%'}`; $('#ptot').className = ok ? 'mut' : 'neg'; $('#psave').disabled = !ok; return;
   }
-  if (!F || sheet !== 'form') return;
-  if (/^s\d+$/.test(id)) { F.shares[+id.slice(1)].p = t.value; calc(); return; }
-  if (id in F) { F[id] = t.value; if (id === 'amount' || id === 'rate') { F.value = null; F.own = false; } if (id !== 'client' && id !== 'note') calc(); }
+  if (sheet === 'open' && id[0] === 'b' && $('#lp' + id.slice(1))) { const c = id.slice(1); $('#lp' + c).hidden = !(CORE.parseNum(t.value) > (F.s[c] || 0)); return; }
+  if (sheet === 'form' && F && id in F) { F[id] = t.value; force = false; formView(); }
 });
 
-/* ---------- демо ---------- */
+/* ---------- демо: то же ядро, данные в памяти ---------- */
 let D = null;
 function demo(q) {
+  const run = x => { const old = {}; D.ops.forEach(o => old[o.id] = o); const r = CORE.act(D, x), b = r.put.map(o => old[o.id] || Object.assign({}, o, { x: true })), rt = D.rates; if (r.undo) D.hist.pop(); else if (r.put.length || r.rates) D.hist.push({ before: b, rates: r.rates ? rt : null, what: r.what }); D.last = D.hist[D.hist.length - 1] || null; D.ops = r.ops; if (r.rates) D.rates = r.rates; return r.note; };
   if (!D) {
     const today = new Intl.DateTimeFormat('sv', { timeZone: 'Europe/Prague' }).format(new Date());
-    D = { today, deals: [], exps: [], shares: [{ n: 'Я', p: 60 }, { n: 'Партнёр', p: 40 }], done: {} };
-    let s = 7; const R = () => (s = s * 16807 % 2147483647) / 2147483647, who = ['@marek', '@olena_k', '@petr', '@dmytro', '@jana', '@viktor'];
-    const base = { USDT: 20.8, EUR: 24.3, USD: 20.9 };
-    CURS.forEach(c => put({ side: 'buy', cur: c, qty: c === 'USDT' ? 90000 : 45000, rate: base[c], day: add(today, -70), client: '' }));
-    for (let i = 69; i >= 0; i--) for (let j = 0, n = Math.floor(R() * 3) + (i ? 0 : 1); j < n; j++) {
-      const c = CURS[Math.floor(R() * 2.6)], buy = R() < .4, qty = Math.round(R() * 25 + 2) * 100;
-      const cov = !buy && R() < .3, r = rnd(base[c] * (buy ? .994 : 1.009 + R() * .008), 2);
-      put({ side: buy ? 'buy' : 'sell', cur: c, qty, rate: r, day: add(today, -i), client: who[Math.floor(R() * 6)], mode: cov ? 'now' : 'stock', coverRate: cov ? rnd(base[c] * 1.002, 2) : 0 });
-      if (i % 14 === 3 && !j) D.exps.push({ id: D.exps.length + 1, day: add(today, -i), amount: 3500, cur: 'CZK', czk: 3500, note: i % 28 === 3 ? 'аренда' : 'реклама', off: false });
-    }
-    put({ side: 'sell', cur: 'USDT', qty: 1000, rate: 21.2, day: today, client: '@petr', mode: 'later' });
+    D = { ops: [], rates: { C: 22.5, E: 1.07604 }, shares: 'Я:60; Партнёр:40', today, time: '08:00:00', user: 'демо', last: null, hist: [] };
+    run({ action: 'open', bal: { CZK: 1649200, EUR: 77275 } });
+    ['-87600 CZK покупка 3900 USD', '-3900 USD Эдгар [4000]', '-1300 CZK Эдгар', '+81.7K CZK Тёма [3567]', '-20000 EUR Мрёжек [22050]', '-23000 CZK МММ [1126]', '+10000 EUR Илья [10581]', '-54000 CZK Вио [2500]', '+36000 CZK Италия [1531]', '-84000 CZK Басс [3850]', '+300000 CZK Илья [12987]'].forEach((l, i) => { D.time = String(9 + Math.floor(i * 40 / 60)).padStart(2, '0') + ':' + String(i * 40 % 60).padStart(2, '0') + ':00'; run({ action: 'add', op: Object.assign(CORE.parseLine(l), i === 2 ? { k: 'extra', ref: 4 } : {}) }); });
+    D.hist = []; D.last = null;
   }
-  function stock() { const o = {}; CURS.forEach(c => o[c] = { qty: 0, cost: 0, avg: 0 }); D.deals.forEach(d => { if (d.status === 'off') return; const k = d.side === 'buy' ? 1 : -1; o[d.cur].qty += k * d.stockQty; o[d.cur].cost += k * d.sc; }); D.exps.forEach(x => { if (!x.off && x.cur !== 'CZK') { o[x.cur].qty -= x.amount; o[x.cur].cost -= x.czk; } }); CURS.forEach(c => { const x = o[c]; if (Math.abs(x.qty) < 1e-6) x.qty = x.cost = 0; x.avg = x.qty > 0 ? x.cost / x.qty : 0; }); return o; }
-  function put(d) {
-    const s = stock()[d.cur], buy = d.side === 'buy', czk = d.czk || Math.floor(d.qty * d.rate + 1e-9); d.mode = d.mode || 'stock';
-    const sq = d.mode === 'stock' ? d.qty : /^mix/.test(d.mode) ? Math.min(d.qty, s.qty) : 0, sc = buy ? sq * d.rate : sq * s.avg, cq = rnd(d.qty - sq, 6), open = /later/.test(d.mode);
-    const x = { id: D.deals.length + 1, day: d.day, time: d.time || String(9 + D.deals.length % 10).padStart(2, '0') + ':' + String(D.deals.length * 17 % 60).padStart(2, '0'), side: d.side, client: d.client, cur: d.cur, qty: d.qty, rate: d.rate, czk, rounding: rnd(buy ? d.qty * d.rate - czk : czk - d.qty * d.rate, 2), stockQty: sq, coverQty: cq, coverRate: d.coverRate || 0, sc, status: 'open', pday: '', profit: 0, sh: d.sh || D.shares, user: 'демо' };
-    x.shares = x.sh.map(y => y.n + ' ' + y.p + '%').join(', '); if (!open) fin(x, x.coverRate, d.day); D.deals.push(x); return x;
-  }
-  function fin(x, cr, day) { x.coverRate = cr; x.status = 'done'; x.pday = day; x.profit = rnd(x.side === 'buy' ? x.sc + x.coverQty * cr - x.czk : x.czk - x.sc - x.coverQty * cr, 2); }
-  let note = ''; const err = m => ({ ok: false, error: m });
-  if (q.action === 'deal') {
-    const buy = q.side === 'buy', qty = q.fixed === 'qty' ? q.amount : q.value, sh = q.shares ? q.shares.split(', ').map(z => { const i = z.lastIndexOf(' '); return { n: z.slice(0, i), p: +z.slice(i + 1) }; }) : null;
-    const x = put({ side: q.side, cur: q.cur, qty, czk: q.fixed === 'qty' ? q.value : q.amount, rate: q.rate, day: D.today, client: q.client, mode: q.mode, coverRate: q.coverRate, sh, time: new Date().toTimeString().slice(0, 5) });
-    note = `Сделка #${x.id}` + (x.status === 'open' ? ' ждёт перекрытия' : `: ${sg(x.profit)} CZK`);
-  } else if (q.action === 'close') { const x = D.deals[q.id - 1]; fin(x, q.rate, D.today); note = `Сделка #${x.id}: ${sg(x.profit)} CZK`; }
-  else if (q.action === 'cancel') { const ex = String(q.ref)[0] === 'р'; if (ex) D.exps.find(x => x.id == q.ref.slice(1)).off = true; else { const x = D.deals[q.ref - 1]; if (x.side === 'buy' && x.stockQty && D.deals.some(y => y.id > x.id && y.side === 'sell' && y.cur === x.cur && y.stockQty && y.status !== 'off')) return err('Из этой покупки уже продавали. Сначала отмени те продажи.'); x.status = 'off'; } note = 'Отменено'; }
-  else if (q.action === 'expense') { const s = q.cur !== 'CZK' && stock()[q.cur]; if (s && s.qty < q.amount) return err(`В запасе только ${f(s.qty)} ${q.cur}.`); D.exps.push({ id: D.exps.length + 1, day: D.today, amount: q.amount, cur: q.cur, czk: s ? q.amount * s.avg : q.amount, note: q.note, off: false }); note = 'Расход записан'; }
-  else if (q.action === 'partners') { D.shares = q.shares.split(', ').map(z => { const i = z.lastIndexOf(' '); return { n: z.slice(0, i), p: +z.slice(i + 1) }; }); note = 'Новые доли действуют с сегодня'; }
-  const days = {}, g = k => days[k] = days[k] || { profit: 0, cover: 0, exp: 0, n: 0, turn: 0, cur: {}, partners: {} };
-  D.deals.forEach(d => { if (d.status === 'off') return; const a = g(d.day); a.n++; a.turn += d.czk; if (d.status === 'done') { const b = g(d.pday); b.profit += d.profit; if (d.coverQty) b.cover += d.profit; b.cur[d.cur] = (b.cur[d.cur] || 0) + d.profit; d.sh.forEach(s => b.partners[s.n] = (b.partners[s.n] || 0) + d.profit * s.p / 100); } });
-  D.exps.forEach(x => { if (!x.off) { const a = g(x.day); a.exp += x.czk; D.shares.forEach(s => a.partners[s.n] = (a.partners[s.n] || 0) - x.czk * s.p / 100); } });
-  return { ok: true, note, state: JSON.parse(JSON.stringify({ role: 'full', today: D.today, stock: stock(), days, deals: D.deals.slice().reverse(), exps: D.exps.slice().reverse(), shares: D.shares, warn: '', steps: { CZK: 1, EUR: 1, USD: 1, USDT: .01 }, dirOut: 'вниз', dirIn: 'обычное' })) };
+  try {
+    let note = ''; D.time = '23:' + String(Math.min(59, D.ops.length)).padStart(2, '0') + ':' + String(new Date().getSeconds()).padStart(2, '0');
+    if (q.action === 'partners') { D.shares = q.shares.split(', ').map(z => z.replace(/ (\S+)$/, ':$1')).join('; '); note = 'Новые доли действуют для новых операций'; }
+    else if (q.action !== 'state') note = run(q);
+    return { ok: true, note, state: JSON.parse(JSON.stringify(CORE.view(D, { from: '' }))) };
+  } catch (e) { if (!e.user) throw e; return { ok: false, dup: !!e.dup, error: e.message }; }
 }
 
 /* ---------- запуск ---------- */
@@ -451,13 +654,10 @@ if (TG) {
   try { TG.ready(); TG.expand(); } catch (e) {}
   try { TG.setHeaderColor('#13150f'); TG.setBackgroundColor('#13150f'); } catch (e) {}
   try { TG.disableVerticalSwipes(); } catch (e) {}
-  try { TG.BackButton.onClick(() => { if (!busy) { P = null; close_(); } }); } catch (e) {}
+  try { TG.BackButton.onClick(() => { if (!busy) close_(); }); } catch (e) {}
 }
 if (!DEMO && !(TG && TG.initData)) { failed = 'Открой приложение кнопкой в боте. В обычном браузере оно данные не показывает.'; draw(); }
-else {
-  if (!DEMO) try { S = JSON.parse(localStorage.getItem(ckey())); stale = !!S; } catch (e) {}
-  load();
-}
+else { if (!DEMO) try { S = JSON.parse(localStorage.getItem(ckey())); stale = !!S; day = S && S.today; } catch (e) {} load(); }
 </script>
 </body>
 </html>
