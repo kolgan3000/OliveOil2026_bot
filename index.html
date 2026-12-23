@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>OliveOil</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#13150f;--card:#1c1f16;--up:#262a1e;--line:#33382a;--ink:#f3f0e2;--mut:#a3a58f;--oil:#e0bd4f;--buy:#a5cf62;--sell:#ee8464;color-scheme:dark}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+body{background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,"SF Pro Text",Roboto,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;overscroll-behavior:none}
+button,input{font:inherit;color:inherit;border:0;background:none}
+button{cursor:pointer;touch-action:manipulation}
+button:focus-visible,input:focus-visible{outline:2px solid var(--oil);outline-offset:2px}
+#app{max-width:560px;margin:0 auto;padding:12px 16px calc(104px + env(safe-area-inset-bottom))}
+h2{font-size:17px;font-weight:600;margin:28px 0 10px}
+.mut{color:var(--mut)}.sm{font-size:14px}.pos{color:var(--buy)}.neg{color:var(--sell)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.note{background:var(--up);border-radius:12px;padding:10px 14px;font-size:14px;margin-bottom:12px;color:var(--oil)}
+.seg{display:flex;background:var(--card);border-radius:12px;padding:3px}
+.seg button{flex:1;min-height:40px;border-radius:10px;color:var(--mut);font-size:15px;padding:0 4px}
+.seg button.on{background:var(--up);color:var(--ink);font-weight:600}
+.hero{padding:26px 0 20px}
+.hero b{display:block;font-size:46px;line-height:1.1;font-weight:700;letter-spacing:-.02em;margin:4px 0 6px}
+.hero b i{font-style:normal;font-size:20px;font-weight:500;color:var(--mut);letter-spacing:0;margin-left:8px}
+.trio{display:grid;grid-template-columns:repeat(3,1fr);border-block:1px solid var(--line)}
+.trio div{padding:12px 0 12px 12px;border-left:1px solid var(--line)}.trio div:first-child{border:0;padding-left:0}
+.trio span{display:block;font-size:13px;color:var(--mut)}.trio strong{font-weight:600;font-size:17px}
+.list{background:var(--card);border-radius:16px;overflow:hidden}
+.it{display:flex;width:100%;text-align:left;justify-content:space-between;gap:12px;padding:12px 14px;border-top:1px solid var(--line);align-items:center;min-height:60px}
+.it:first-child{border-top:0}.it>div{min-width:0}.it>div:last-child{text-align:right;flex:none}
+.it p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.off{opacity:.5}.off p:first-child{text-decoration:line-through}
+.level{height:6px;background:var(--up);border-radius:3px;margin-top:8px;overflow:hidden}.level i{display:block;height:100%;background:var(--oil);border-radius:3px}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:2px;scrollbar-width:none}.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;min-height:40px;padding:0 14px;border-radius:20px;background:var(--card);color:var(--mut);font-size:15px}
+.chip.on{background:var(--oil);color:#1b1705;font-weight:600}
+.field{display:block;margin-top:14px}.field>span{display:block;font-size:14px;color:var(--mut);margin-bottom:6px}
+.inp{display:flex;align-items:center;background:var(--card);border-radius:12px;min-height:52px;border:1px solid var(--line);overflow:hidden}
+.inp input{flex:1;min-width:0;padding:12px 14px;font-size:20px;outline:0;min-height:50px}.inp:focus-within{border-color:var(--oil)}
+.inp em{font-style:normal;color:var(--mut);padding-right:14px}
+.inp button{min-height:44px;padding:0 14px;color:var(--mut);font-size:15px}.inp button.on{color:var(--oil);font-weight:600}
+input::placeholder{color:#6f725f}
+.main{display:block;width:100%;min-height:54px;border-radius:14px;background:var(--oil);color:#1b1705;font-weight:700;font-size:17px;margin-top:18px}
+.main:disabled{opacity:.45}.main.buy{background:var(--buy)}.main.sell{background:var(--sell)}
+.ghost{display:block;width:100%;min-height:48px;color:var(--mut);margin-top:6px}.ghost.neg{color:var(--sell)}
+.sum{background:var(--card);border-radius:16px;padding:14px;margin-top:16px}.sum .row+.row{margin-top:8px}
+nav{position:fixed;inset:auto 0 0;background:#181b13;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:2}
+nav>div{max-width:560px;margin:auto;display:grid;grid-template-columns:repeat(5,1fr)}
+nav button{min-height:60px;font-size:12px;color:var(--mut);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}
+nav button.on{color:var(--oil)}nav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+nav .add span{width:44px;height:44px;border-radius:50%;background:var(--oil);color:#1b1705;display:grid;place-items:center}
+#sheet{position:fixed;inset:0;background:var(--bg);z-index:5;overflow-y:auto;overscroll-behavior:contain}
+#sheet[hidden]{display:none}#sheet>div{max-width:560px;margin:auto;padding:8px 16px calc(32px + env(safe-area-inset-bottom))}
+.head{display:flex;align-items:center;justify-content:space-between;min-height:48px;margin-bottom:8px}.head h1{font-size:20px}.head button{min-height:44px;color:var(--oil)}
+#toast{position:fixed;left:16px;right:16px;bottom:calc(84px + env(safe-area-inset-bottom));max-width:528px;margin:auto;background:#f3f0e2;color:#1b1d14;border-radius:12px;padding:12px 16px;z-index:9;font-weight:500}#toast[hidden]{display:none}
+#toast.bad{background:var(--sell);color:#260c04}
+svg.bars{display:block;width:100%;height:auto;touch-action:manipulation}svg.bars text{fill:var(--mut);font-size:11px}
+input[type=range]{width:100%;accent-color:var(--oil);height:36px}
+.dl{display:grid;grid-template-columns:auto 1fr;gap:10px 16px;background:var(--card);border-radius:16px;padding:16px}.dl dt{color:var(--mut)}.dl dd{text-align:right;margin:0;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<nav id="nav"></nav>
+<section id="sheet" hidden role="dialog" aria-modal="true"></section>
+<div id="toast" hidden role="status"></div>
+<script>
+'use strict';
+/* Адрес веб-приложения Apps Script, заканчивается на /exec. */
+const API = 'https://script.google.com/macros/s/AKfycbxdsrDicNo8XnHbeqqwbv1lCy7Znk2jTlQ9SwAc_3hZwftglWi-bgzftS_6TvDeB7Py/exec';
+
+const TG = window.Telegram && window.Telegram.WebApp;
+const DEMO = !API;
+const CURS = ['USDT', 'EUR', 'USD'];
+const $ = q => document.querySelector(q);
+const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const rnd = (x, n) => { const k = 10 ** n; return (x < 0 ? -1 : 1) * Math.round(Math.abs(x) * k + 1e-7) / k || 0; };
+const f = x => { const v = rnd(+x || 0, 2), p = Math.abs(v).toFixed(2).replace(/\.00$/, '').split('.'); return (v < 0 ? '−' : '') + p[0].replace(/\B(?=(\d{3})+$)/g, '\u00a0') + (p[1] ? '.' + p[1] : ''); };
+const sg = x => (rnd(x, 2) > 0 ? '+' : '') + f(x);
+const cls = x => rnd(x, 2) > 0 ? 'pos' : rnd(x, 2) < 0 ? 'neg' : '';
+const rate = x => String(rnd(+x, 4));
+const num = s => { s = String(s).replace(/[\s\u00a0]/g, ''); if (/^[1-9]\d{0,2}[.,]\d{3}$/.test(s) && !num.rate) return NaN; s = s.replace(',', '.'); return /^\d*\.?\d+\.?$|^\d+\.$/.test(s) ? parseFloat(s) : NaN; };
+const numR = s => { num.rate = 1; const v = num(s); num.rate = 0; return v; };
+const add = (k, n) => { const d = new Date(k + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const MON = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
+const MONG = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+const dayName = k => k === S.today ? 'Сегодня' : k === add(S.today, -1) ? 'Вчера' : +k.slice(8) + ' ' + MONG[+k.slice(5, 7) - 1] + (k.slice(0, 4) === S.today.slice(0, 4) ? '' : ' ' + k.slice(0, 4));
+
+let S = null, tab = 'home', per = 'm', busy = false, stale = false, failed = '';
+let flt = 'all', query = '', chartPer = 'm', sel = null, F = null, P = null, sheet = null;
+
+/* ---------- данные ---------- */
+async function call(body) {
+  if (DEMO) return demo(body);
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 45000);
+  try {
+    const r = await fetch(API + '?api=1', { method: 'POST', body: JSON.stringify(Object.assign({ initData: TG.initData }, body)), signal: ctl.signal });
+    return await r.json();
+  } catch (e) { return { ok: false, net: true, error: 'Нет ответа от таблицы. Проверь интернет и нажми ещё раз: двойной записи не будет.' }; }
+  finally { clearTimeout(t); }
+}
+const ckey = () => 'oil_' + ((TG && TG.initDataUnsafe && TG.initDataUnsafe.user || {}).id || '');
+function keep() { if (!DEMO) try { localStorage.setItem(ckey(), JSON.stringify(S)); } catch (e) {} }
+async function load() {
+  busy = true; draw();
+  const r = await call({ action: 'state' });
+  busy = false;
+  if (r.ok) { S = r.state; stale = false; failed = ''; keep(); } else { failed = r.error; if (!r.net) S = null; }
+  draw();
+}
+async function act(body, btn) {
+  if (busy) return false;
+  busy = true;
+  const label = btn && btn.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = 'Записываю…'; }
+  const r = await call(body);
+  busy = false;
+  if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = label; }
+  if (!r.ok) { toast(r.error, true); return false; }
+  S = r.state; stale = false; failed = ''; keep(); toast(r.note); return true;
+}
+let tt;
+function toast(text, bad) {
+  const t = $('#toast'); t.textContent = text; t.className = bad ? 'bad' : ''; t.hidden = false;
+  clearTimeout(tt); tt = setTimeout(() => t.hidden = true, bad ? 6000 : 3000);
+  try { TG.HapticFeedback.notificationOccurred(bad ? 'error' : 'success'); } catch (e) {}
+}
+const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+
+/* ---------- периоды ---------- */
+function period(p) {
+  const t = S.today, y = +t.slice(0, 4), m = +t.slice(5, 7), d = +t.slice(8);
+  const ymd = (a, b, c) => a + '-' + String(b).padStart(2, '0') + '-' + String(c).padStart(2, '0');
+  const dim = (a, b) => new Date(Date.UTC(a, b, 0)).getUTCDate();
+  if (p === 'd') return { from: t, pf: add(t, -1), pt: add(t, -1), vs: 'к вчерашнему дню' };
+  if (p === 'w') { const fr = add(t, -((new Date(t + 'T00:00:00Z').getUTCDay() + 6) % 7)); return { from: fr, pf: add(fr, -7), pt: add(t, -7), vs: 'к той же части прошлой недели' }; }
+  if (p === 'm') { const a = m === 1 ? y - 1 : y, b = m === 1 ? 12 : m - 1; return { from: ymd(y, m, 1), pf: ymd(a, b, 1), pt: ymd(a, b, Math.min(d, dim(a, b))), vs: 'к той же части прошлого месяца' }; }
+  return { from: ymd(y, 1, 1), pf: ymd(y - 1, 1, 1), pt: ymd(y - 1, m, Math.min(d, dim(y - 1, m))), vs: 'к той же части прошлого года' };
+}
+function sum(from, to) {
+  const o = { profit: 0, cover: 0, exp: 0, n: 0, turn: 0, own: 0, cur: {}, partners: {} };
+  for (const k in S.days) if (k >= from && k <= to) {
+    const a = S.days[k];
+    if (typeof a === 'number') { o.own += a; continue; }
+    for (const x of ['profit', 'cover', 'exp', 'n', 'turn']) o[x] += a[x];
+    for (const c in a.cur) o.cur[c] = (o.cur[c] || 0) + a.cur[c];
+    for (const c in a.partners) o.partners[c] = (o.partners[c] || 0) + a.partners[c];
+  }
+  o.net = o.profit - o.exp; return o;
+}
+const PER = [['d', 'День'], ['w', 'Неделя'], ['m', 'Месяц'], ['y', 'Год']];
+const seg = (act, list, on) => `<div class="seg">${list.map(([k, n]) => `<button data-a="${act}" data-v="${k}" class="${k === on ? 'on' : ''}" aria-pressed="${k === on}">${n}</button>`).join('')}</div>`;
+
+/* ---------- графики ---------- */
+function bars(list, onKey) { // [{k,label,v}]
+  const W = 360, H = 170, max = Math.max(0, ...list.map(x => x.v)), min = Math.min(0, ...list.map(x => x.v)), span = max - min || 1;
+  const y = v => 8 + (max - v) / span * (H - 34), w = W / list.length;
+  const every = list.length > 12 ? 5 : 1;
+  return `<svg class="bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="Чистый итог по периодам"><line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="#454b39"/>` + list.map((x, i) => {
+    const a = y(Math.max(0, x.v)), h = Math.max(x.v ? 2 : 0, Math.abs(y(x.v) - y(0)));
+    const on = x.k === onKey;
+    return `<g data-a="bar" data-v="${x.k}"><rect x="${i * w}" y="0" width="${w}" height="${H}" fill="${on ? '#262a1e' : 'transparent'}" rx="4"/><rect x="${i * w + w * .16}" y="${a}" width="${w * .68}" height="${h}" rx="${Math.min(3, w * .2)}" fill="${x.v < 0 ? 'var(--sell)' : 'var(--oil)'}" opacity="${onKey && !on ? .55 : 1}"/>` +
+      ((i + 1) % every === 0 || i === 0 || on ? `<text x="${i * w + w / 2}" y="${H - 6}" text-anchor="middle"${on ? ' style="fill:var(--ink)"' : ''}>${x.label}</text>` : '') + '</g>';
+  }).join('') + '</svg>';
+}
+function series(p) {
+  const own = a => a === undefined ? 0 : typeof a === 'number' ? a : a.profit - a.exp;
+  if (p === 'y') { const by = {}; for (const k in S.days) by[k.slice(0, 7)] = (by[k.slice(0, 7)] || 0) + own(S.days[k]); return MON.map((m, i) => { const k = S.today.slice(0, 5) + String(i + 1).padStart(2, '0'); return { k, label: m.slice(0, 3), v: rnd(by[k] || 0, 2) }; }); }
+  const m = S.today.slice(0, 8), n = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).getUTCDate();
+  return Array.from({ length: n }, (_, i) => { const k = m + String(i + 1).padStart(2, '0'); return { k, label: i + 1, v: rnd(own(S.days[k]), 2) }; });
+}
+
+/* ---------- экраны ---------- */
+const isOwner = () => S && S.role === 'full';
+function draw() {
+  const app = $('#app');
+  if (!S) {
+    $('#nav').hidden = true;
+    app.innerHTML = failed ? `<div class="hero"><p style="margin-bottom:16px">${esc(failed)}</p><button class="main" data-a="reload">Повторить</button></div>` : '<div class="hero mut">Загружаю данные из таблицы…</div>';
+    return;
+  }
+  $('#nav').hidden = !isOwner();
+  let h = DEMO ? '<div class="note">Демо: цифры выдуманные, в таблицу ничего не пишется</div>' : '';
+  if (failed) h += `<div class="note">${esc(failed)}</div>`;
+  else if (stale && busy) h += '<div class="note">Прошлые данные, обновляю…</div>';
+  if (S.warn) h += `<div class="note">${esc(S.warn)}</div>`;
+  const pos = document.activeElement && document.activeElement.id === 'q' ? document.activeElement.selectionStart : null;
+  app.innerHTML = h + (isOwner() ? { home, deals, charts, partners }[tab]() : partnerHome());
+  if (pos !== null && $('#q')) { $('#q').focus(); $('#q').setSelectionRange(pos, pos); }
+  const I = { home: '<path d="M4 11l8-7 8 7v9H4z"/>', deals: '<path d="M4 7h16M4 12h16M4 17h10"/>', charts: '<path d="M5 20V11M12 20V4M19 20v-6"/>', partners: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-4 3-6 6-6s6 2 6 6M16 5a3.5 3.5 0 010 6M18 14c2 1 3 3 3 6"/>' };
+  const b = (k, n) => `<button data-a="tab" data-v="${k}" class="${tab === k ? 'on' : ''}"><svg viewBox="0 0 24 24" aria-hidden="true">${I[k]}</svg>${n}</button>`;
+  $('#nav').innerHTML = `<div>${b('home', 'Главная')}${b('deals', 'Сделки')}<button class="add" data-a="new" aria-label="Новая сделка"><span><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></button>${b('charts', 'Графики')}${b('partners', 'Доли')}</div>`;
+}
+function heroHtml(v, prev, vs, title) {
+  const d = v - prev;
+  return `<div class="hero"><span class="mut">${title}</span><b>${sg(v)}<i>CZK</i></b><span class="sm"><span class="${cls(d)}">${sg(d)}</span> <span class="mut">${vs}</span></span></div>`;
+}
+function home() {
+  const p = period(per), a = sum(p.from, S.today), b = sum(p.pf, p.pt), open = S.deals.filter(d => d.status === 'open');
+  const worth = Math.max(1, ...CURS.map(c => S.stock[c].cost));
+  return seg('per', PER, per) + heroHtml(a.net, b.net, p.vs, 'Чистый итог') +
+    `<div class="trio"><div><span>Прибыль</span><strong>${f(a.profit)}</strong></div><div><span>Расходы</span><strong>${f(a.exp)}</strong></div><div><span>Сделок</span><strong>${a.n}</strong></div></div>` +
+    (open.length ? `<h2>Ждут перекрытия</h2><div class="list">${open.map(dealRow).join('')}</div>` : '') +
+    `<h2>Запас</h2><div class="list">${CURS.map(c => { const s = S.stock[c]; return `<div class="it" style="display:block"><div class="row"><strong>${c}</strong><strong>${f(s.qty)}</strong></div><div class="row sm mut"><span>${s.qty > 0 ? 'средняя ' + rate(s.avg) : 'пусто'}</span><span>${s.qty > 0 ? f(s.cost) + ' CZK' : ''}</span></div><div class="level"><i style="width:${Math.max(0, s.cost / worth * 100)}%"></i></div></div>`; }).join('')}</div>` +
+    `<h2>Последние сделки</h2>${S.deals.length ? `<div class="list">${S.deals.slice(0, 4).map(dealRow).join('')}</div>` : '<p class="mut">Пока пусто. Нажми плюс внизу, чтобы внести первую.</p>'}` +
+    `<button class="ghost" data-a="reload">${busy ? 'Обновляю…' : 'Обновить'}</button>`;
+}
+function dealRow(d) {
+  const buy = d.side === 'buy';
+  return `<button class="it ${d.status === 'off' ? 'off' : ''}" data-a="deal" data-v="${d.id}"><div><p><span class="${buy ? 'pos' : 'neg'}">${buy ? 'Купил' : 'Продал'}</span> ${f(d.qty)} ${d.cur}</p><p class="sm mut">по ${rate(d.rate)}${d.client ? ' · ' + esc(d.client) : ''}</p></div><div><p class="${d.status === 'done' ? cls(d.profit) : 'mut'}">${d.status === 'open' ? 'Перекрыть' : d.status === 'off' ? 'Отменена' : sg(d.profit)}</p><p class="sm mut">${d.time}</p></div></button>`;
+}
+function deals() {
+  const q = query.trim().toLowerCase();
+  const list = flt === 'exp' ? [] : S.deals.filter(d => (flt === 'all' || (flt === 'open' ? d.status === 'open' : d.cur === flt)) && (!q || d.client.toLowerCase().includes(q) || String(d.id) === q));
+  const by = {}; list.forEach(d => (by[d.day] = by[d.day] || []).push(d));
+  let body = Object.keys(by).sort().reverse().map(k => `<h2>${dayName(k)}</h2><div class="list">${by[k].map(dealRow).join('')}</div>`).join('');
+  if (flt === 'exp') {
+    const ex = S.exps.filter(x => !q || x.note.toLowerCase().includes(q));
+    body = ex.length ? `<h2>Расходы</h2><div class="list">${ex.map(x => `<button class="it ${x.off ? 'off' : ''}" data-a="exp" data-v="${x.id}"><div><p>${esc(x.note || 'Без описания')}</p><p class="sm mut">${dayName(x.day)}</p></div><div><p>${f(x.amount)} ${x.cur}</p></div></button>`).join('')}</div>` : '';
+  }
+  return `<div class="inp"><input id="q" type="search" placeholder="Клиент или номер сделки" value="${esc(query)}" aria-label="Поиск" style="font-size:17px"></div><div class="chips" style="margin-top:10px">${[['all', 'Все'], ['open', 'Открытые'], ['USDT', 'USDT'], ['EUR', 'EUR'], ['USD', 'USD'], ['exp', 'Расходы']].map(([k, n]) => `<button class="chip ${flt === k ? 'on' : ''}" data-a="flt" data-v="${k}">${n}</button>`).join('')}</div>` +
+    (body || '<p class="mut" style="margin-top:28px">Ничего не нашлось.</p>') + (S.deals.length >= 300 && flt !== 'exp' ? '<p class="sm mut" style="margin-top:16px">Здесь последние 300 сделок. Остальные в таблице.</p>' : '');
+}
+function charts() {
+  const list = series(chartPer), y = chartPer === 'y';
+  if (!list.some(x => x.k === sel)) sel = y ? S.today.slice(0, 7) : S.today;
+  const cur = list.find(x => x.k === sel), a = sum(y ? S.today.slice(0, 4) + '-01-01' : S.today.slice(0, 8) + '01', S.today);
+  const line = (n, v, max) => `<div class="it" style="display:block"><div class="row"><span>${n}</span><strong class="${cls(v)}">${sg(v)}</strong></div><div class="level"><i style="width:${max ? Math.abs(v) / max * 100 : 0}%${v < 0 ? ';background:var(--sell)' : ''}"></i></div></div>`;
+  const cv = CURS.map(c => a.cur[c] || 0), cm = Math.max(...cv.map(Math.abs)), st = a.profit - a.cover, sm = Math.max(Math.abs(st), Math.abs(a.cover));
+  const dd = y ? [] : S.deals.filter(d => d.day === sel || (d.status === 'done' && d.pday === sel));
+  return seg('cper', [['m', 'Этот месяц'], ['y', 'Этот год']], chartPer) +
+    `<div class="hero" style="padding-bottom:10px"><span class="mut">${y ? MON[+sel.slice(5) - 1][0].toUpperCase() + MON[+sel.slice(5) - 1].slice(1) : dayName(sel)}, чистый итог</span><b>${sg(cur.v)}<i>CZK</i></b></div>` + bars(list, sel) +
+    (dd.length ? `<h2>Сделки за день</h2><div class="list">${dd.map(dealRow).join('')}</div>` : '') +
+    `<h2>Прибыль по валютам</h2><div class="list">${CURS.map((c, i) => line(c, cv[i], cm)).join('')}</div><h2>Откуда прибыль</h2><div class="list">${line('Из запаса', st, sm)}${line('На перекрытии', a.cover, sm)}</div>`;
+}
+function partners() {
+  const p = period(per), a = sum(p.from, S.today);
+  const names = [...new Set([...S.shares.map(x => x.n), ...Object.keys(a.partners)])];
+  return seg('per', PER, per) + `<h2>После расходов</h2><div class="list">${names.map(n => { const s = S.shares.find(x => x.n === n); return `<div class="it"><div><p>${esc(n)}</p><p class="sm mut">${s ? s.p + '% сейчас' : 'сейчас не участвует'}</p></div><div><strong class="${cls(a.partners[n] || 0)}">${sg(a.partners[n] || 0)}</strong></div></div>`; }).join('')}</div><button class="main" data-a="edit">Изменить доли</button><p class="sm mut" style="margin-top:12px">Новые доли действуют с сегодняшнего дня. Уже внесённые сделки не меняются.</p>`;
+}
+function partnerHome() {
+  const p = period(per);
+  const l = series('m');
+  return seg('per', PER, per) + heroHtml(sum(p.from, S.today).own, sum(p.pf, p.pt).own, p.vs, esc(S.name) + ', доля после расходов') + bars(l, null) + `<button class="ghost" data-a="reload">Обновить</button>`;
+}
+
+/* ---------- карточки поверх ---------- */
+function open_(html, name) { const s = $('#sheet'); sheet = name; s.innerHTML = `<div>${html}</div>`; s.hidden = false; s.scrollTop = 0; document.body.style.overflow = 'hidden'; try { TG.BackButton.show(); } catch (e) {} }
+function close_() { $('#sheet').hidden = true; sheet = null; document.body.style.overflow = ''; try { TG.BackButton.hide(); } catch (e) {} }
+const head = t => `<div class="head"><h1>${t}</h1><button data-a="x">Закрыть</button></div>`;
+const field = (id, label, val, o = {}) => `<label class="field"><span>${label}</span><div class="inp"><input id="${id}" ${o.text ? 'autocapitalize="off" autocorrect="off"' : 'inputmode="decimal"'} autocomplete="off" value="${esc(val)}" placeholder="${o.ph || ''}">${o.after || ''}</div></label>`;
+
+function showDeal(id) {
+  const d = S.deals.find(x => x.id == id); if (!d) return;
+  const r = [['Когда', dayName(d.day) + ', ' + d.time], ['Клиент', d.client || 'не указан'], ['Курс', rate(d.rate)], ['Сумма', f(d.czk) + ' CZK']];
+  if (Math.abs(d.rounding) >= .005) r.push(['Округление', sg(d.rounding) + ' CZK']);
+  if (d.stockQty) r.push(['Через запас', f(d.stockQty) + ' ' + d.cur]);
+  if (d.coverQty) r.push(['Через поставщика', f(d.coverQty) + ' ' + d.cur + (d.coverRate ? ' по ' + rate(d.coverRate) : '')]);
+  if (d.status === 'done') r.push(['Прибыль', sg(d.profit) + ' CZK']);
+  r.push(['Доли', d.shares], ['Внёс', d.user]);
+  open_(head(`${d.side === 'buy' ? 'Купил' : 'Продал'} ${f(d.qty)} ${d.cur}`) + `<p class="mut" style="margin-bottom:12px">Сделка #${d.id}${d.status === 'off' ? ', отменена' : ''}</p><dl class="dl">${r.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>` +
+    (d.status === 'open' ? field('cr', `Курс поставщика за ${f(d.coverQty)} ${d.cur}`, '', { ph: rate(d.rate), after: '<em>CZK</em>' }) + `<button class="main" data-a="close" data-v="${d.id}">Перекрыть</button>` : '') +
+    (d.status !== 'off' ? `<button class="ghost neg" data-a="cancel" data-v="${d.id}">Отменить сделку</button>` : ''), 'deal');
+  F = { rid: rid() };
+}
+function showExp(id) {
+  const x = S.exps.find(e => e.id == id); if (!x) return;
+  open_(head('Расход') + `<dl class="dl"><dt>Когда</dt><dd>${dayName(x.day)}</dd><dt>Сумма</dt><dd>${f(x.amount)} ${x.cur}</dd>${x.cur !== 'CZK' ? `<dt>В кронах</dt><dd>${f(x.czk)}</dd>` : ''}<dt>За что</dt><dd>${esc(x.note || 'не указано')}</dd></dl>` + (x.off ? '<p class="mut" style="margin-top:12px">Отменён</p>' : `<button class="ghost neg" data-a="cancel" data-v="р${x.id}">Отменить расход</button>`), 'exp');
+  F = { rid: rid() };
+}
+
+/* ---------- форма сделки ---------- */
+function newForm(kind) { F = { kind: kind || 'buy', cur: 'USDT', fixed: 'qty', amount: '', rate: '', client: '', value: null, own: false, ownText: '', mode: '', cover: '', ecur: 'CZK', note: '', shares: S.shares.map(x => ({ n: x.n, p: String(x.p) })), sh: false, rid: rid() }; form(); }
+function form() {
+  const k = seg('kind', [['buy', 'Купил'], ['sell', 'Продал'], ['exp', 'Расход']], F.kind);
+  if (F.kind === 'exp') {
+    open_(head('Новая запись') + k + `<div class="chips" style="margin-top:14px">${['CZK', ...CURS].map(c => `<button class="chip ${F.ecur === c ? 'on' : ''}" data-a="ecur" data-v="${c}">${c}</button>`).join('')}</div>` + field('amount', 'Сумма', F.amount, { ph: '5000', after: `<em>${F.ecur}</em>` }) + field('note', 'За что', F.note, { text: 1, ph: 'аренда' }) + (F.ecur !== 'CZK' ? `<p class="sm mut" style="margin-top:10px">Спишется из запаса. Сейчас там ${f(S.stock[F.ecur].qty)} ${F.ecur}.</p>` : '') + '<button class="main" data-a="saveExp">Сохранить расход</button>', 'form');
+    return;
+  }
+  const u = F.fixed === 'qty' ? F.cur : 'CZK';
+  const clients = [...new Set(S.deals.map(d => d.client).filter(Boolean))].slice(0, 6);
+  open_(head('Новая запись') + k + `<div class="chips" style="margin-top:14px">${CURS.map(c => `<button class="chip ${F.cur === c ? 'on' : ''}" data-a="cur" data-v="${c}">${c}</button>`).join('')}</div>` +
+    field('amount', 'Сумма', F.amount, { ph: '1000', after: [F.cur, 'CZK'].map(c => `<button type="button" class="${u === c ? 'on' : ''}" data-a="unit" data-v="${c === 'CZK' ? 'czk' : 'qty'}">${c}</button>`).join('') }) +
+    field('rate', `Курс, крон за 1 ${F.cur}`, F.rate, { ph: S.stock[F.cur].qty > 0 ? rate(S.stock[F.cur].avg) : '20.80' }) +
+    field('client', 'Клиент, можно не указывать', F.client, { text: 1, ph: '@ник' }) +
+    (clients.length ? `<div class="chips" style="margin-top:8px">${clients.map(c => `<button class="chip" data-a="cl" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : '') +
+    '<div id="calc"></div>', 'form');
+  calc();
+}
+function roundBy(x, step, dir) { const q = x / step; return rnd((dir === 'вниз' ? Math.floor(q + 1e-9) : dir === 'вверх' ? Math.ceil(q - 1e-9) : Math.round(q)) * step, 6); }
+function compute() { // тот же расчёт, что в скрипте; окончательно считает скрипт
+  const amount = num(F.amount), r = numR(F.rate), buy = F.kind === 'buy', qf = F.fixed === 'qty';
+  if (!(amount > 0) || !(r > 0)) return null;
+  const c = qf ? amount * r : amount / r, rc = qf ? 'CZK' : F.cur, step = S.steps[rc], out = buy === qf;
+  let def = roundBy(c, step, out ? S.dirOut : S.dirIn); if (!(def > 0)) def = rnd(c, 2);
+  const opts = [...new Set([def, roundBy(c, step, 'вниз'), roundBy(c, step * 10, 'вниз'), roundBy(c, step, ''), rnd(c, 2)])].filter(v => v > 0 && Math.abs(v / c - 1) <= .05 || v === def).sort((a, b) => a - b);
+  const v = F.own ? num(F.ownText) : F.value !== null && opts.includes(F.value) ? F.value : def;
+  const qty = qf ? amount : v, czk = qf ? v : amount, s = S.stock[F.cur];
+  let modes;
+  if (buy) modes = [['stock', 'В запас'], ['now', 'Перекрыть сейчас'], ['later', 'Перекрою позже']];
+  else if (s.qty + 1e-6 >= qty) modes = [['stock', 'Из запаса'], ['now', 'Перекрыть сейчас'], ['later', 'Перекрою позже']];
+  else if (s.qty > 1e-6) modes = [['mixnow', `${f(s.qty)} из запаса, остальное сейчас`], ['mixlater', `${f(s.qty)} из запаса, остальное позже`], ['now', 'Всё сейчас'], ['later', 'Всё позже']];
+  else modes = [['now', 'Перекрыть сейчас'], ['later', 'Перекрою позже']];
+  let mode = modes.some(m => m[0] === F.mode) ? F.mode : modes[0][0] === 'stock' ? 'stock' : '';
+  const sq = mode === 'stock' ? qty : /^mix/.test(mode) ? Math.min(qty, s.qty) : 0, cq = qty - sq, cr = numR(F.cover);
+  const cost = buy ? sq * r : Math.abs(sq - s.qty) < 1e-6 ? s.cost : sq * s.avg;
+  const need = cq > 1e-6 && /now/.test(mode), later = /later/.test(mode);
+  const profit = !mode || later || (need && !(cr > 0)) ? null : buy ? cost + (need ? cq * cr : 0) - czk : czk - cost - (need ? cq * cr : 0);
+  return { amount, r, c, rc, opts, v, qty, czk, modes, mode, sq, cq, cr, need, later, profit, badOwn: F.own && (!(v > 0) || Math.abs(v / c - 1) > .05), round: buy ? qty * r - czk : czk - qty * r, far: s.qty > 0 && Math.abs(r / s.avg - 1) > .1 };
+}
+function calc() {
+  const box = $('#calc'); if (!box) return;
+  const x = compute(), buy = F.kind === 'buy';
+  if (!x) { box.innerHTML = `<p class="mut sm" style="margin-top:18px">${/^[1-9]\d{0,2}[.,]\d{3}$/.test(F.amount.trim()) ? 'Напиши сумму без разделителя тысяч: 1000, а не 1,000.' : 'Введи сумму и курс, посчитаю остальное.'}</p>`; return; }
+  const keepId = document.activeElement && box.contains(document.activeElement) ? document.activeElement.id : null, cp = keepId ? document.activeElement.selectionStart : 0;
+  const chip = (a, v, t, on) => `<button class="chip ${on ? 'on' : ''}" data-a="${a}" data-v="${v}">${t}</button>`;
+  const okS = Math.abs(F.shares.reduce((a, s) => a + (numR(s.p) || 0), 0) - 100) < .001;
+  box.innerHTML = `<div class="field"><span>${F.fixed === 'qty' ? (buy ? 'Отдаю клиенту' : 'Получаю от клиента') : (buy ? 'Получаю от клиента' : 'Отдаю клиенту')}, ${x.rc}</span><div class="chips" style="flex-wrap:wrap">${x.opts.map(v => chip('val', v, f(v), !F.own && v === x.v)).join('')}${chip('own', 1, 'Своя сумма', F.own)}</div></div>` +
+    (F.own ? field('ownText', `Фактическая сумма (по расчёту ${f(x.c)})`, F.ownText, { after: `<em>${x.rc}</em>` }) : '') +
+    `<div class="field"><span>${buy ? 'Куда валюта' : 'Откуда валюта'}</span><div class="chips" style="flex-wrap:wrap">${x.modes.map(m => chip('mode', m[0], m[1], m[0] === x.mode)).join('')}</div></div>` +
+    (x.need ? field('cover', `Курс поставщика за ${f(x.cq)} ${F.cur}`, F.cover, { ph: rate(x.r), after: '<em>CZK</em>' }) : '') +
+    (F.shares.length > 1 ? (F.sh ? F.shares.map((s, i) => field('s' + i, esc(s.n), s.p, { after: '<em>%</em>' })).join('') + (okS ? '' : '<p class="sm neg" style="margin-top:8px">Сумма долей должна быть 100%</p>') : `<button class="ghost" data-a="sh">Доли: ${F.shares.map(s => esc(s.n) + ' ' + s.p + '%').join(', ')}. Изменить</button>`) : '') +
+    `<div class="sum"><div class="row"><span class="mut">${buy ? 'Получаю' : 'Отдаю'}</span><span>${f(x.qty)} ${F.cur}</span></div><div class="row"><span class="mut">${buy ? 'Отдаю' : 'Получаю'}</span><span>${f(x.czk)} CZK</span></div>${Math.abs(x.round) >= .005 ? `<div class="row"><span class="mut">Округление</span><span>${sg(x.round)} CZK</span></div>` : ''}<div class="row"><span class="mut">Прибыль</span><strong style="font-size:22px" class="${x.profit === null ? '' : cls(x.profit)}">${x.profit === null ? (x.later ? 'после перекрытия' : '…') : sg(x.profit) + ' CZK'}</strong></div></div>` +
+    (x.far ? '<p class="sm neg" style="margin-top:10px">Курс отличается от средней цены запаса больше чем на 10%. Проверь.</p>' : '') + (x.badOwn && F.ownText ? '<p class="sm neg" style="margin-top:10px">Отличается от расчёта больше чем на 5%. Проверь сумму или курс.</p>' : '') +
+    `<button class="main ${F.kind}" data-a="save" ${!x.mode || x.badOwn || (x.need && !(x.cr > 0)) || !okS ? 'disabled' : ''}>${buy ? 'Сохранить покупку' : 'Сохранить продажу'}</button>`;
+  if (keepId && $('#' + keepId)) { const e = $('#' + keepId); e.focus(); e.setSelectionRange(cp, cp); }
+}
+
+/* ---------- доли ---------- */
+function editShares() {
+  if (!P) P = S.shares.map(x => ({ n: x.n, p: x.p, old: true }));
+  const t = rnd(P.reduce((a, x) => a + (+x.p || 0), 0), 2);
+  open_(head('Доли партнёров') + P.map((x, i) => `<div class="field">${x.old ? `<div class="row"><strong>${esc(x.n)}</strong><strong id="pv${i}">${x.p}%</strong></div>` : `<div class="row"><div class="inp" style="flex:1"><input id="pn${i}" value="${esc(x.n)}" placeholder="Имя партнёра" aria-label="Имя партнёра"></div><strong id="pv${i}">${x.p}%</strong></div>`}<input type="range" id="pr${i}" min="0" max="100" step="1" value="${x.p}" aria-label="Доля ${esc(x.n)}"></div>`).join('') +
+    `<button class="ghost" data-a="addP">Добавить партнёра</button><p id="ptot" class="${t === 100 ? 'mut' : 'neg'}" style="text-align:center;margin-top:8px">Всего ${t}%${t === 100 ? '' : ', нужно 100%'}</p><button class="main" id="psave" data-a="saveP" ${t === 100 ? '' : 'disabled'}>Сохранить доли</button>`, 'shares');
+}
+
+/* ---------- события ---------- */
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-a]'); if (!b || b.disabled) return;
+  const a = b.dataset.a, v = b.dataset.v;
+  try { TG.HapticFeedback.selectionChanged(); } catch (x) {}
+  switch (a) {
+    case 'tab': tab = v; query = ''; draw(); scrollTo(0, 0); break;
+    case 'per': per = v; draw(); break;
+    case 'cper': chartPer = v; sel = null; draw(); break;
+    case 'bar': if (isOwner()) { sel = v; draw(); } break;
+    case 'flt': flt = v; draw(); break;
+    case 'reload': if (!busy) { stale = !!S; load(); } break;
+    case 'deal': showDeal(v); break;
+    case 'exp': showExp(v); break;
+    case 'x': if (!busy) { P = null; close_(); } break;
+    case 'new': newForm(); break;
+    case 'kind': F.kind = v; F.mode = ''; F.value = null; form(); break;
+    case 'cur': F.cur = v; F.mode = ''; F.value = null; F.rate = ''; form(); break;
+    case 'ecur': F.ecur = v; form(); break;
+    case 'unit': F.fixed = v; F.value = null; F.own = false; form(); break;
+    case 'cl': F.client = v; $('#client').value = v; break;
+    case 'val': F.value = +v; F.own = false; calc(); break;
+    case 'own': F.own = true; F.ownText = ''; calc(); $('#ownText').focus(); break;
+    case 'mode': F.mode = v; calc(); if ($('#cover')) $('#cover').focus(); break;
+    case 'sh': F.sh = true; calc(); break;
+    case 'save': {
+      const x = compute(); if (!x) break;
+      const body = { action: 'deal', rid: F.rid, side: F.kind, cur: F.cur, fixed: F.fixed, amount: x.amount, rate: x.r, client: F.client, value: x.v, mode: x.mode, seen: x.sq, coverRate: x.need ? x.cr : 0 };
+      if (F.sh) body.shares = F.shares.filter(s => numR(s.p) > 0).map(s => s.n + ' ' + numR(s.p)).join(', ');
+      if (await act(body, b)) { close_(); draw(); } else if (sheet === 'form') calc();
+      break;
+    }
+    case 'saveExp': {
+      const n = num(F.amount); if (!(n > 0)) { toast('Впиши сумму числом, без разделителя тысяч.', true); break; }
+      if (await act({ action: 'expense', rid: F.rid, amount: n, cur: F.ecur, note: F.note }, b)) { close_(); draw(); } break;
+    }
+    case 'close': {
+      const n = numR($('#cr').value); if (!(n > 0)) { toast('Впиши курс поставщика, например 20.90', true); break; }
+      if (await act({ action: 'close', rid: F.rid, id: +v, rate: n }, b)) { close_(); draw(); } break;
+    }
+    case 'cancel':
+      if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Точно отменить? Нажми ещё раз'; break; }
+      if (await act({ action: 'cancel', rid: F.rid, ref: v }, b)) { close_(); draw(); } break;
+    case 'edit': P = null; editShares(); break;
+    case 'addP': P.push({ n: '', p: 0 }); editShares(); break;
+    case 'saveP': {
+      const l = P.filter(x => +x.p > 0).map(x => ({ n: x.n.replace(/[,;:]/g, ' ').trim(), p: x.p }));
+      if (l.some(x => !x.n)) { toast('Впиши имя партнёра.', true); break; }
+      P.rid = P.rid || rid();
+      if (await act({ action: 'partners', rid: P.rid + l.map(x => x.p).join('-'), shares: l.map(x => x.n + ' ' + x.p).join(', ') }, b)) { P = null; close_(); draw(); } break;
+    }
+  }
+});
+document.addEventListener('input', e => {
+  const t = e.target, id = t.id;
+  if (id === 'q') { query = t.value; draw(); return; }
+  if (P && /^p[rn]\d+$/.test(id)) {
+    const x = P[+id.slice(2)];
+    if (id[1] === 'n') { x.n = t.value; return; }
+    x.p = +t.value; const i = +id.slice(2);
+    if (P.length === 2) { const o = 1 - i; P[o].p = 100 - x.p; $('#pr' + o).value = P[o].p; $('#pv' + o).textContent = P[o].p + '%'; }
+    $('#pv' + i).textContent = x.p + '%';
+    const s = rnd(P.reduce((a, y) => a + +y.p, 0), 2), ok = s === 100;
+    $('#ptot').textContent = `Всего ${s}%${ok ? '' : ', нужно 100%'}`; $('#ptot').className = ok ? 'mut' : 'neg'; $('#psave').disabled = !ok; return;
+  }
+  if (!F || sheet !== 'form') return;
+  if (/^s\d+$/.test(id)) { F.shares[+id.slice(1)].p = t.value; calc(); return; }
+  if (id in F) { F[id] = t.value; if (id === 'amount' || id === 'rate') { F.value = null; F.own = false; } if (id !== 'client' && id !== 'note') calc(); }
+});
+
+/* ---------- демо ---------- */
+let D = null;
+function demo(q) {
+  if (!D) {
+    const today = new Intl.DateTimeFormat('sv', { timeZone: 'Europe/Prague' }).format(new Date());
+    D = { today, deals: [], exps: [], shares: [{ n: 'Я', p: 60 }, { n: 'Партнёр', p: 40 }], done: {} };
+    let s = 7; const R = () => (s = s * 16807 % 2147483647) / 2147483647, who = ['@marek', '@olena_k', '@petr', '@dmytro', '@jana', '@viktor'];
+    const base = { USDT: 20.8, EUR: 24.3, USD: 20.9 };
+    CURS.forEach(c => put({ side: 'buy', cur: c, qty: c === 'USDT' ? 90000 : 45000, rate: base[c], day: add(today, -70), client: '' }));
+    for (let i = 69; i >= 0; i--) for (let j = 0, n = Math.floor(R() * 3) + (i ? 0 : 1); j < n; j++) {
+      const c = CURS[Math.floor(R() * 2.6)], buy = R() < .4, qty = Math.round(R() * 25 + 2) * 100;
+      const cov = !buy && R() < .3, r = rnd(base[c] * (buy ? .994 : 1.009 + R() * .008), 2);
+      put({ side: buy ? 'buy' : 'sell', cur: c, qty, rate: r, day: add(today, -i), client: who[Math.floor(R() * 6)], mode: cov ? 'now' : 'stock', coverRate: cov ? rnd(base[c] * 1.002, 2) : 0 });
+      if (i % 14 === 3 && !j) D.exps.push({ id: D.exps.length + 1, day: add(today, -i), amount: 3500, cur: 'CZK', czk: 3500, note: i % 28 === 3 ? 'аренда' : 'реклама', off: false });
+    }
+    put({ side: 'sell', cur: 'USDT', qty: 1000, rate: 21.2, day: today, client: '@petr', mode: 'later' });
+  }
+  function stock() { const o = {}; CURS.forEach(c => o[c] = { qty: 0, cost: 0, avg: 0 }); D.deals.forEach(d => { if (d.status === 'off') return; const k = d.side === 'buy' ? 1 : -1; o[d.cur].qty += k * d.stockQty; o[d.cur].cost += k * d.sc; }); D.exps.forEach(x => { if (!x.off && x.cur !== 'CZK') { o[x.cur].qty -= x.amount; o[x.cur].cost -= x.czk; } }); CURS.forEach(c => { const x = o[c]; if (Math.abs(x.qty) < 1e-6) x.qty = x.cost = 0; x.avg = x.qty > 0 ? x.cost / x.qty : 0; }); return o; }
+  function put(d) {
+    const s = stock()[d.cur], buy = d.side === 'buy', czk = d.czk || Math.floor(d.qty * d.rate + 1e-9); d.mode = d.mode || 'stock';
+    const sq = d.mode === 'stock' ? d.qty : /^mix/.test(d.mode) ? Math.min(d.qty, s.qty) : 0, sc = buy ? sq * d.rate : sq * s.avg, cq = rnd(d.qty - sq, 6), open = /later/.test(d.mode);
+    const x = { id: D.deals.length + 1, day: d.day, time: d.time || String(9 + D.deals.length % 10).padStart(2, '0') + ':' + String(D.deals.length * 17 % 60).padStart(2, '0'), side: d.side, client: d.client, cur: d.cur, qty: d.qty, rate: d.rate, czk, rounding: rnd(buy ? d.qty * d.rate - czk : czk - d.qty * d.rate, 2), stockQty: sq, coverQty: cq, coverRate: d.coverRate || 0, sc, status: 'open', pday: '', profit: 0, sh: d.sh || D.shares, user: 'демо' };
+    x.shares = x.sh.map(y => y.n + ' ' + y.p + '%').join(', '); if (!open) fin(x, x.coverRate, d.day); D.deals.push(x); return x;
+  }
+  function fin(x, cr, day) { x.coverRate = cr; x.status = 'done'; x.pday = day; x.profit = rnd(x.side === 'buy' ? x.sc + x.coverQty * cr - x.czk : x.czk - x.sc - x.coverQty * cr, 2); }
+  let note = ''; const err = m => ({ ok: false, error: m });
+  if (q.action === 'deal') {
+    const buy = q.side === 'buy', qty = q.fixed === 'qty' ? q.amount : q.value, sh = q.shares ? q.shares.split(', ').map(z => { const i = z.lastIndexOf(' '); return { n: z.slice(0, i), p: +z.slice(i + 1) }; }) : null;
+    const x = put({ side: q.side, cur: q.cur, qty, czk: q.fixed === 'qty' ? q.value : q.amount, rate: q.rate, day: D.today, client: q.client, mode: q.mode, coverRate: q.coverRate, sh, time: new Date().toTimeString().slice(0, 5) });
+    note = `Сделка #${x.id}` + (x.status === 'open' ? ' ждёт перекрытия' : `: ${sg(x.profit)} CZK`);
+  } else if (q.action === 'close') { const x = D.deals[q.id - 1]; fin(x, q.rate, D.today); note = `Сделка #${x.id}: ${sg(x.profit)} CZK`; }
+  else if (q.action === 'cancel') { const ex = String(q.ref)[0] === 'р'; if (ex) D.exps.find(x => x.id == q.ref.slice(1)).off = true; else { const x = D.deals[q.ref - 1]; if (x.side === 'buy' && x.stockQty && D.deals.some(y => y.id > x.id && y.side === 'sell' && y.cur === x.cur && y.stockQty && y.status !== 'off')) return err('Из этой покупки уже продавали. Сначала отмени те продажи.'); x.status = 'off'; } note = 'Отменено'; }
+  else if (q.action === 'expense') { const s = q.cur !== 'CZK' && stock()[q.cur]; if (s && s.qty < q.amount) return err(`В запасе только ${f(s.qty)} ${q.cur}.`); D.exps.push({ id: D.exps.length + 1, day: D.today, amount: q.amount, cur: q.cur, czk: s ? q.amount * s.avg : q.amount, note: q.note, off: false }); note = 'Расход записан'; }
+  else if (q.action === 'partners') { D.shares = q.shares.split(', ').map(z => { const i = z.lastIndexOf(' '); return { n: z.slice(0, i), p: +z.slice(i + 1) }; }); note = 'Новые доли действуют с сегодня'; }
+  const days = {}, g = k => days[k] = days[k] || { profit: 0, cover: 0, exp: 0, n: 0, turn: 0, cur: {}, partners: {} };
+  D.deals.forEach(d => { if (d.status === 'off') return; const a = g(d.day); a.n++; a.turn += d.czk; if (d.status === 'done') { const b = g(d.pday); b.profit += d.profit; if (d.coverQty) b.cover += d.profit; b.cur[d.cur] = (b.cur[d.cur] || 0) + d.profit; d.sh.forEach(s => b.partners[s.n] = (b.partners[s.n] || 0) + d.profit * s.p / 100); } });
+  D.exps.forEach(x => { if (!x.off) { const a = g(x.day); a.exp += x.czk; D.shares.forEach(s => a.partners[s.n] = (a.partners[s.n] || 0) - x.czk * s.p / 100); } });
+  return { ok: true, note, state: JSON.parse(JSON.stringify({ role: 'full', today: D.today, stock: stock(), days, deals: D.deals.slice().reverse(), exps: D.exps.slice().reverse(), shares: D.shares, warn: '', steps: { CZK: 1, EUR: 1, USD: 1, USDT: .01 }, dirOut: 'вниз', dirIn: 'обычное' })) };
+}
+
+/* ---------- запуск ---------- */
+if (TG) {
+  try { TG.ready(); TG.expand(); } catch (e) {}
+  try { TG.setHeaderColor('#13150f'); TG.setBackgroundColor('#13150f'); } catch (e) {}
+  try { TG.disableVerticalSwipes(); } catch (e) {}
+  try { TG.BackButton.onClick(() => { if (!busy) { P = null; close_(); } }); } catch (e) {}
+}
+if (!DEMO && !(TG && TG.initData)) { failed = 'Открой приложение кнопкой в боте. В обычном браузере оно данные не показывает.'; draw(); }
+else {
+  if (!DEMO) try { S = JSON.parse(localStorage.getItem(ckey())); stale = !!S; } catch (e) {}
+  load();
+}
+</script>
+</body>
+</html>
