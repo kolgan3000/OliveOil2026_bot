@@ -87,7 +87,7 @@ const CORE = (function () {
   const RATED = { CZK: 1, EUR: 1, USDT: 1, USDC: 1 }; // USDC считается как USDT, но остаток отдельный
   const NAMES = {
     CZK: ['czk', 'kc', 'kč', 'крон', 'крона', 'кроны', 'крону', 'кч', 'чк'], EUR: ['eur', 'euro', 'евро', '€'],
-    USD: ['usd', 'доллар', 'доллара', 'долларов', 'дол', '$', 'баксов'], USDT: ['usdt', 'юсдт', 'усдт', 'тезер'], USDC: ['usdc', 'юсдц', 'усдц', 'юсдс'],
+    USD: ['usd', 'доллар', 'доллара', 'долларов', 'дол', '$', 'баксов', 'бакса', 'бакс'], USDT: ['usdt', 'юсдт', 'усдт', 'тезер'], USDC: ['usdc', 'юсдц', 'усдц', 'юсдс'],
     GBP: ['gbp', 'фунт', 'фунтов', '£'], PLN: ['pln', 'злотых', 'злотый'], CHF: ['chf', 'франков']
   };
   function fail(text, dup) { const e = new Error(text); e.user = true; if (dup) e.dup = true; throw e; }
@@ -109,10 +109,12 @@ const CORE = (function () {
     return Number((Number(m[1] + '.' + (m[2] || '0')) * (m[3] ? 1000 : 1)).toFixed(6));
   }
   /** «200 тысяч кч», «200 тыс.», «200 косарей» -> 200к */
-  function thousands(s) { return String(s).replace(/(\d)\s*(?:тысяч[аиу]?|тыс\.?|косар[а-яё]*)(?![а-яё])/gi, '$1к '); }
+  function thousands(s) { return String(s).replace(/(\d)\s*(?:тысяч[аиу]?|тыс\.?|косар[а-яё]*)(?![а-яё])/gi, '$1к ').replace(/(^|\s)минус\s+(?=\d)/gi, '$1-').replace(/(^|\s)плюс\s+(?=\d)/gi, '$1+'); }
   function parseRate(s) { s = String(s).replace(/\s/g, '').replace(',', '.'); return /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN; }
 
   const N = '(\\d[\\d \\u00a0\'’‘`ʼ´]*(?:[.,]\\d+)?\\s*(?:[kкKК](?![a-zа-яё]))?)';
+  // слова, по которым выдача без USDT сразу считается расходом
+  const COSTS = /^на\s|офис|конверт|аренд|такси|зарплат|(^|\s)зп(\s|$)|реклам|бензин|топлив|парков|интернет|связь|телефон|(^|\s)еда|обед|кофе|канцеляр|ремонт|курьер|доставк|комисси|налог|штраф|коммунал/i;
   /** «+81.7K CZK — Тёма [3567 USDT]», «-87.6K CZK покупка 3900 USD» */
   function parseLine(text) {
     text = thousands(text).trim();
@@ -130,6 +132,17 @@ const CORE = (function () {
       if (!(u > 0)) return { error: 'Не понял число в скобках «' + b[1].trim() + '».' };
       op.u = -sign * u; rest = rest.replace(b[0], ' ');
     } else if (/[\[\]]/.test(rest)) return { error: 'В квадратных скобках нужно число USDT, например [3567].' };
+    // вторая сумма с противоположным знаком: «-284.5к +11620€»
+    const y = rest.match(new RegExp('(?:^|\\s)([+\\-−–])\\s*' + N + '\\s*([^\\s\\d\\[\\]+=—–-]+)?', 'i'));
+    if (y) {
+      const v = parseNum(y[2]), c2 = y[3] ? cur(y[3]) : 'CZK';
+      if (!(v > 0) || !c2) return { error: 'Не понял вторую сумму «' + y[0].trim() + '».' };
+      if ((y[1] === '+') === (sign > 0)) return { error: 'Обе суммы с одним знаком. Для обмена одна с плюсом, другая с минусом.' };
+      if (op.u) return { error: 'В одной строке либо USDT в скобках, либо другая валюта.' };
+      if (c2 === op.c1) return { error: 'Обе суммы в одной валюте.' };
+      if (c2 === 'USDT') op.u = -sign * v; else { op.a2 = -sign * v; op.c2 = c2; }
+      rest = rest.replace(y[0], ' ');
+    }
     const x = rest.match(new RegExp('(?:^|\\s)(?:покупка|продажа|купил|купили|за|=)\\s*' + N + '\\s*([^\\s\\d\\[\\]]+)', 'i'));
     if (x && cur(x[2])) {
       const v = parseNum(x[1]);
@@ -140,6 +153,7 @@ const CORE = (function () {
     }
     if (op.c1 === 'USDT') { if (op.u) return { error: 'USDT указан дважды.' }; op.u = op.a1; op.a1 = 0; op.c1 = ''; if (op.a2) { op.a1 = op.a2; op.c1 = op.c2; op.a2 = 0; op.c2 = ''; } }
     op.w = rest.replace(/[—–]/g, ' ').replace(/(^|\s)-+(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if ((op.a1 || op.u) < 0 && legs(op).length === 1 && COSTS.test(op.w)) { op.k = 'exp'; op.note = op.w.replace(/^на\s+/i, ''); op.w = ''; }
     return op;
   }
 
@@ -184,10 +198,10 @@ const CORE = (function () {
   }
   /** Разбирает сообщение целиком: заявки, строки «+200к Илья [8489]», «Остаток». */
   function parseMessage(text, ours) {
-    const ops = [], errors = []; let bal = null, inBal = false, r = null, city = '';
+    const ops = [], errors = []; let bal = null, inBal = false, r = null, city = '', pair = null;
     const flush = function () { if (r) { const x = request(r, ours || []); if (x.error) errors.push(x.error); else x.ops.forEach(function (o) { ops.push(o); }); } r = null; };
     String(text).split(/\r?\n/).forEach(function (raw) {
-      let s = thousands(raw.replace(/\u200b/g, '')).trim(); if (/\[.*\]/.test(s)) s = s.replace(/^прин(?:ять|яли|ял|имаем)\s*:?\s*(?=\d)/i, '+').replace(/^выда(?:ть|ли|л|ём|ем)\s*:?\s*(?=\d)/i, '-'); if (!s) { inBal = false; return; }
+      let s = thousands(raw.replace(/\u200b/g, '')).trim(); if (/\[.*\]/.test(s)) s = s.replace(/^прин(?:ять|яли|ял|имаем)\s*:?\s*(?=\d)/i, '+').replace(/^выда(?:ть|ли|л|ём|ем)\s*:?\s*(?=\d)/i, '-'); if (!s) { inBal = false; pair = null; return; }
       const m = s.match(/^(принять|приняли|принял|принимаем|выдать|выдали|выдал|выдаём|выдаем|выдаст|примет|даст|получит|клиент|пароль|код)(?:\s+нал[а-яё]*)?\s*[:\-—–]?\s*(.*)$/i);
       if (m) {
         const k = m[1].toLowerCase(), v = m[2]; inBal = false;
@@ -197,7 +211,16 @@ const CORE = (function () {
         if (key) r[key] = v; else if (k !== 'пароль' && k !== 'код') { const n = v.match(/@\w+/g) || (v ? [v] : []); n.forEach(function (x) { r.who.push(x); }); }
         return;
       }
-      if (/^[+\-−–]\s*\d/.test(s)) { flush(); inBal = false; const o = parseLine(s); if (o.error) errors.push(o.error); else ops.push(o); return; }
+      if (/^[+\-−–]\s*\d/.test(s)) { flush(); inBal = false; const o = parseLine(s); if (o.error) { errors.push(o.error); pair = null; return; }
+        // две строки подряд, минус и плюс в разных валютах: это один обмен
+        const one = function (z) { return z && !z.k && legs(z).length === 1; };
+        if (one(pair) && one(o) && legs(pair)[0][0] !== legs(o)[0][0] && (legs(pair)[0][1] > Z) !== (legs(o)[0][1] > Z) && !(pair.w && o.w)) {
+          if (o.u) pair.u = o.u; else if (pair.a1) { pair.a2 = o.a1; pair.c2 = o.c1; } else { pair.a1 = o.a1; pair.c1 = o.c1; }
+          pair.w = pair.w || o.w; pair = null; return;
+        }
+        ops.push(o); pair = o; return;
+      }
+      pair = null;
       const t = s.match(/^остат[а-яё]*(?:\s+касс[а-яё]*)?\s*:?\s*(.*)$/i);
       if (t && !/^\S+\s+[a-zа-яё]/i.test(s)) { flush(); inBal = true; bal = bal || {}; if (!t[1]) return; }
       if (inBal) {
@@ -235,7 +258,7 @@ const CORE = (function () {
   }
   /** Прибыль одной операции в кронах (18 знаков). Меняет lots */
   function evalOp(o, lots) {
-    const plain = o.k === 'bal' || o.k === 'move';
+    const plain = o.k === 'bal' || o.k === 'move' || o.k === 'swap';
     let v = Z, err = '', into = null;
     legs(o).forEach(function (l) {
       const c = l[0], a = l[1];
@@ -256,6 +279,8 @@ const CORE = (function () {
   function whole(v) { return v > Z ? v / STEP * STEP : v; }
   /** Покупка валюты в запас: прибыль появится при выдаче */
   function isBuy(o) { return (o.k === 'deal' || (!!o.a1 && !!(o.a2 || o.u))) && legs(o).some(function (l) { return !RATED[l[0]] && l[1] > Z; }); }
+  /** Обмен крон и евро для своей кассы: клиента нет, в прибыль не идёт */
+  function isSwap(o) { return !o.w && !o.u && !!o.a1 && !!o.a2 && [o.c1, o.c2].every(function (c) { return c === 'CZK' || c === 'EUR'; }); }
   function order(ops) {
     return ops.filter(function (o) { return !o.x; }).sort(function (a, b) {
       const x = a.d + a.t, y = b.d + b.t; return x < y ? -1 : x > y ? 1 : a.id - b.id;
@@ -300,7 +325,7 @@ const CORE = (function () {
     if (l.length === 2) {
       if (l[0][0] === l[1][0]) fail('Обе стороны в одной валюте.');
       if ((l[0][1] > Z) === (l[1][1] > Z)) fail('Одно должны получить, другое отдать.');
-      o.k = 'deal';
+      o.k = isSwap(o) ? 'swap' : 'deal';
     } else {
       if (['extra', 'exp', 'move'].indexOf(o.k) < 0) fail('Выбери, что это: доплата, расход или движение.');
       if (o.k === 'extra') {
@@ -319,7 +344,7 @@ const CORE = (function () {
   function sg(x) { return (Math.round(x * 100) > 0 ? '+' : '') + f(x); }
   function line(o) {
     const main = o.a1 ? sg(o.a1) + ' ' + o.c1 : sg(o.u) + ' USDT';
-    return main + (o.a2 ? ' = ' + f(Math.abs(o.a2)) + ' ' + o.c2 : '') + (o.w ? ' — ' + o.w : '') + (o.a1 && o.u ? ' [' + f(Math.abs(o.u)) + ' USDT]' : '');
+    return main + (o.a2 ? ' = ' + f(Math.abs(o.a2)) + ' ' + o.c2 : '') + (o.w || (o.k === 'exp' && o.note) ? ' — ' + (o.w || o.note) : '') + (o.a1 && o.u ? ' [' + f(Math.abs(o.u)) + ' USDT]' : '');
   }
 
   /** db: {ops, rates:{C,E}, shares:'Имя:60; ...', today, time, user}. Возвращает, что записать */
@@ -411,10 +436,11 @@ const CORE = (function () {
   /** Предварительная прибыль новой операции при текущих партиях */
   function preview(o, lots, rates) {
     const l = {}; Object.keys(lots).forEach(function (c) { l[c] = lots[c].map(function (x) { return { q: big(x.q), cost: big(x.cost) * M2, d: x.d }; }); });
-    const r = evalOp(Object.assign({ rc: rates.C, re: rates.E, pr: 0 }, o), l);
+    const r = evalOp(Object.assign({ rc: rates.C, re: rates.E, pr: 0 }, o, isSwap(o) ? { k: 'deal' } : {}), l);
+    if (isSwap(o)) return { p: 0, tl: 0, swap: num(r.p), err: r.err }; // swap: разница с рабочим курсом, только для справки
     return { p: num(whole(r.p)), tl: num(r.p - whole(r.p)), err: r.err };
   }
-  return { isBuy: isBuy, CASH: CASH, RATED: RATED, cur: cur, parseNum: parseNum, parseRate: parseRate, parseLine: parseLine, parseMessage: parseMessage, legs: legs, calc: calc, act: act, view: view, preview: preview, shares: shares, line: line, f: f, sg: sg, num: num, fail: fail };
+  return { isBuy: isBuy, isSwap: isSwap, CASH: CASH, RATED: RATED, cur: cur, parseNum: parseNum, parseRate: parseRate, parseLine: parseLine, parseMessage: parseMessage, legs: legs, calc: calc, act: act, view: view, preview: preview, shares: shares, line: line, f: f, sg: sg, num: num, fail: fail };
 })();
 
 const TG = window.Telegram && window.Telegram.WebApp, DEMO = !API;
@@ -484,8 +510,8 @@ const field = (id, label, val, o = {}) => `<label class="field"><span>${label}</
 const head = t => `<div class="head"><h1>${t}</h1><button data-a="x">Закрыть</button></div>`;
 function opRow(o) {
   const a = o.a1 || o.u, c = o.a1 ? o.c1 : 'USDT', buy = CORE.isBuy(o);
-  const sub = [o.k === 'extra' ? 'доплата к #' + o.ref : o.k === 'exp' ? 'расход' : o.k === 'move' ? 'движение' : o.a2 ? (buy ? (o.a2 > 0 ? 'купили ' : 'за ') : 'за ') + f(Math.abs(o.a2)) + ' ' + o.c2 : '', o.a1 && o.u ? f(Math.abs(o.u)) + ' USDT' : '', o.note].filter(Boolean).join(' · ');
-  return `<button class="it" data-a="op" data-v="${o.id}"><div><p><strong class="${a > 0 ? 'pos' : 'neg'}">${sg(a)}</strong> ${c}${o.w ? ' · ' + esc(o.w) : ''}</p><p class="sm mut">${esc(sub) || '&nbsp;'}</p></div><div><p>${o.k === 'move' || buy ? '' : `<strong class="${cls(o.p)}">${sg(o.p)}</strong>`}</p><p class="sm mut">${o.t}</p></div></button>`;
+  const sub = [o.k === 'extra' ? 'доплата к #' + o.ref : o.k === 'exp' ? 'расход' : o.k === 'swap' ? 'обмен на ' + f(Math.abs(o.a2)) + ' ' + o.c2 : o.k === 'move' ? 'движение' : o.a2 ? (buy ? (o.a2 > 0 ? 'купили ' : 'за ') : 'за ') + f(Math.abs(o.a2)) + ' ' + o.c2 : '', o.a1 && o.u ? f(Math.abs(o.u)) + ' USDT' : '', o.note].filter(Boolean).join(' · ');
+  return `<button class="it" data-a="op" data-v="${o.id}"><div><p><strong class="${a > 0 ? 'pos' : 'neg'}">${sg(a)}</strong> ${c}${o.w ? ' · ' + esc(o.w) : ''}</p><p class="sm mut">${esc(sub) || '&nbsp;'}</p></div><div><p>${o.k === 'move' || o.k === 'swap' || buy ? '' : `<strong class="${cls(o.p)}">${sg(o.p)}</strong>`}</p><p class="sm mut">${o.t}</p></div></button>`;
 }
 const money = (o, cmp) => curs(o).filter(c => o[c] || (cmp && cmp[c])).map(c => `<div class="it"><strong>${c}</strong><div>${cmp ? `<span class="mut sm">утром ${f(cmp[c] || 0)}</span><br>` : ''}<strong class="${o[c] < 0 ? 'neg' : ''}">${f(o[c])}</strong></div></div>`).join('') || '<div class="it mut">Касса пустая</div>';
 
@@ -535,6 +561,7 @@ function verdict(o, k, ref) { // {html, ok}
     if (l[0][0] === l[1][0]) return { html: '<p class="neg">Обе стороны в одной валюте.</p>' };
     const p = CORE.preview(o, S.lots, S.rates);
     if (p.err) return { html: `<p class="neg">В кассе нет столько ${p.err}. Сначала запиши покупку.</p>` };
+    if (CORE.isSwap(o)) return { ok: true, html: `<p><strong>Обмен для кассы</strong></p><p class="sm mut">В прибыль не идёт.${Math.abs(p.swap) >= .5 ? ` По рабочему курсу ${p.swap < 0 ? 'дороже' : 'дешевле'} на ${f(Math.abs(p.swap))} CZK.` : ''} Если это сделка с клиентом, допиши имя.</p>` };
     if (CORE.isBuy(o)) { const x = o.a1 > 0 ? [o.a1, o.c1, o.a2 || o.u, o.a2 ? o.c2 : 'USDT'] : [o.a2, o.c2, o.a1 || o.u, o.a1 ? o.c1 : 'USDT']; return { ok: true, html: `<div class="row"><span class="mut">Покупка по</span><strong>${f(Math.abs(x[2] / x[0]))} ${x[3]}</strong></div><p class="sm mut">Прибыль появится, когда выдашь ${x[1]} клиенту.</p>` }; }
     return { ok: true, html: `<div class="row"><span class="mut">Прибыль</span><strong style="font-size:22px" class="${cls(p.p)}">${sg(p.p)} CZK</strong></div>${p.tl ? `<div class="row sm mut"><span>На комиссии</span><span>${f(p.tl)} CZK</span></div>` : ''}` };
   }
@@ -545,7 +572,7 @@ function quickView() {
   if (!quick.trim()) { box.innerHTML = '<p class="sm mut" style="margin-top:8px">Плюс: наличные пришли, минус: выдали, в скобках USDT.</p>'; return; }
   const o = CORE.parseLine(quick);
   if (!o || o.error) { box.innerHTML = `<p class="sm neg" style="margin-top:8px">${esc(o ? o.error : 'Начни с + или −, затем сумма.')}</p>`; return; }
-  const one = CORE.legs(o).length === 1, v = verdict(o, qkind, qref);
+  const one = CORE.legs(o).length === 1; if (!qkind && o.k) qkind = o.k; const v = verdict(o, qkind, qref);
   const lotIn = one && o.a1 > 0 && !CORE.RATED[o.c1] && o.c1 !== 'USD';
   box.innerHTML = `<div class="sum" style="margin-top:8px"><p><strong>${esc(CORE.line(o))}</strong></p>${lotIn ? `<p class="sm mut">Для ${o.c1} нужна цена покупки. Допиши «за 87600 czk» или внеси через плюс.</p>` : one ? kindPick(o, qkind, qref) : v.html}<button class="main" data-a="qsave" ${v.ok && !lotIn ? '' : 'disabled'}>Записать</button></div>`;
 }
@@ -593,7 +620,7 @@ function showOp(id) {
   if (o.a1) r.push([o.a1 > 0 ? 'Получили' : 'Выдали', f(Math.abs(o.a1)) + ' ' + o.c1]);
   if (o.a2) r.push([o.a2 > 0 ? 'Получили' : 'Выдали', f(Math.abs(o.a2)) + ' ' + o.c2]);
   if (o.u) r.push([o.u > 0 ? 'Получили' : 'Отдали', f(Math.abs(o.u)) + ' USDT']);
-  if (o.k !== 'move' && !CORE.isBuy(o)) { if (Math.abs(o.tl) >= .005) r.push(['По расчёту', sg(o.raw) + ' CZK'], ['На комиссии', sg(o.tl) + ' CZK']); r.push(['Прибыль', sg(o.p) + ' CZK']); }
+  if (o.k !== 'move' && o.k !== 'swap' && !CORE.isBuy(o)) { if (Math.abs(o.tl) >= .005) r.push(['По расчёту', sg(o.raw) + ' CZK'], ['На комиссии', sg(o.tl) + ' CZK']); r.push(['Прибыль', sg(o.p) + ' CZK']); }
   if (o.ex) r.push(['Доплаты', sg(o.ex) + ' CZK'], ['Итого', sg(o.p + o.ex) + ' CZK']);
   if (o.k === 'extra') r.push(['Доплата к', '#' + o.ref]);
   r.push(['Курс', `${o.rc} CZK · ${o.re} USDT/EUR`]);
