@@ -62,6 +62,8 @@ input[type=range]{width:100%;accent-color:var(--oil);height:36px}
 .link{color:var(--oil);min-height:44px;font-size:15px;margin-top:16px}
 .daynav button{width:48px;height:48px;display:grid;place-items:center;color:var(--oil)}.daynav button:disabled{opacity:.25}.daynav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .chk{display:flex;gap:10px;align-items:center;margin-top:16px;min-height:44px}.chk input{width:22px;height:22px;accent-color:var(--oil)}[hidden]{display:none!important}
+.key{margin-top:6px;display:flex;flex-wrap:wrap;gap:4px 14px}.duo{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}.duo div{background:var(--card);border-radius:14px;padding:12px 14px}.duo span{display:block;font-size:13px;color:var(--mut)}.duo strong{display:block}.duo em{font-style:normal}
+.it.cl{display:block}.rk{display:inline-block;min-width:28px}.stk+.stk{margin-top:16px}.bar{display:flex;gap:2px;height:30px;margin-top:6px;border-radius:8px;overflow:hidden}.bar i{font:600 13px/30px inherit;font-style:normal;line-height:30px;color:#1b1705;text-align:center;overflow:hidden;min-width:3px}.legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:14px}.legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px}.cat{border-radius:6px 16px 16px 6px}.cat dl{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}.cat dt{font-size:13px;color:var(--mut)}.cat dd{margin:0}
 h2 span{font-size:14px}.sum .chip:not(.on){background:var(--up)}
 </style>
 </head>
@@ -210,9 +212,16 @@ const CORE = (function () {
   }
   /** Разбирает сообщение целиком: заявки, строки «+200к Илья [8489]», «Остаток». */
   function parseMessage(text, ours) {
-    const ops = [], errors = []; let bal = null, inBal = false, r = null, city = '', pair = null;
-    const flush = function () { if (r) { const x = request(r, ours || []); if (x.error) errors.push(x.error); else x.ops.forEach(function (o) { ops.push(o); }); } r = null; };
+    const ops = [], errors = []; let bal = null, inBal = false, r = null, city = '', pair = null, rq = 0, day = '', first = true;
+    const flush = function () { if (r) { const x = request(r, ours || []); if (x.error) { const n = r.who.filter(function (w) { return (ours || []).map(function (y) { return y.toLowerCase(); }).indexOf(w.toLowerCase()) < 0; })[0]; errors.push((n || (r.get ? 'Принять ' + r.get : 'Выдать ' + r.give)).slice(0, 50) + ': ' + x.error); } else { rq++; x.ops.forEach(function (o) { o.rq = rq; ops.push(o); }); } } r = null; };
     String(text).split(/\r?\n/).forEach(function (raw) {
+      // подписи, которые Telegram добавляет при копировании: «Олег, [28.12.2026 14:05]», «[28.12.2026 14:05] Олег:», «14:05»
+      const T = '\\[\\d{1,2}[./]\\d{1,2}[./]\\d{2,4},? \\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[AaPp][Mm])?\\]';
+      if (new RegExp('^.{0,80}?,? ?' + T + ':?$').test(raw.trim()) || /^(\d{1,2}:\d{2}|переслано|forwarded|пересланное)(\s.*)?$/i.test(raw.trim())) { inBal = false; pair = null; return; }
+      raw = raw.replace(new RegExp('^' + T + ' [^:]{1,60}: ?'), '');
+      const dm = first && raw.trim().match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?$/);
+      if (raw.trim()) first = false;
+      if (dm && +dm[1] >= 1 && +dm[1] <= 31 && +dm[2] >= 1 && +dm[2] <= 12) { day = (dm[3] || '') + '-' + ('0' + dm[2]).slice(-2) + '-' + ('0' + dm[1]).slice(-2); return; } // «27.12» первой строкой: за какой день
       let s = thousands(raw.replace(/\u200b/g, '')).trim(); if (/\[.*\]/.test(s)) s = s.replace(/^прин(?:ять|яли|ял|имаем)\s*:?\s*(?=\d)/i, '+').replace(/^выда(?:ть|ли|л|ём|ем)\s*:?\s*(?=\d)/i, '-'); if (!s) { inBal = false; pair = null; return; }
       const m = s.match(/^(принять|приняли|принял|принимаем|выдать|выдали|выдал|выдаём|выдаем|выдаст|примет|даст|получит|клиент|пароль|код)(?:\s+нал[а-яё]*)?\s*[:\-—–]?\s*(.*)$/i);
       if (m) {
@@ -241,17 +250,17 @@ const CORE = (function () {
       }
       pair = null;
       const t = s.match(/^остат[а-яё]*(?:\s+касс[а-яё]*)?\s*:?\s*(.*)$/i);
-      if (t && !/^\S+\s+[a-zа-яё]/i.test(s)) { flush(); inBal = true; bal = bal || {}; if (!t[1]) return; }
+      if (t && !/^\S+\s+[a-zа-яё]/i.test(s)) { flush(); inBal = true; bal = {}; if (!t[1]) return; } // если «Остаток» прислан несколько раз, верен последний
       if (inBal) {
         const l = (t ? t[1] : s).replace(/\([^)]*\)/g, ' '), n = l.match(new RegExp('^\\s*([\\-−–]?)\\s*' + N + '\\s*([^\\s\\d]+)?\\s*$', 'i')), v = n ? parseNum(n[2]) * (n[1] ? -1 : 1) : NaN, c = n && n[3] ? cur(n[3]) : 'CZK';
         if (isNaN(v) || !c) errors.push('Остаток: не понял «' + s + '»'); else bal[c] = num6(big(bal[c] || 0) + big(v));
         return;
       }
       if (r && r.get && r.give) flush();
-      if (r || /\d/.test(s) || s.length > 40) errors.push('Не понял строку «' + s.slice(0, 60) + '»'); else city = s;
+      if (r || /\d/.test(s)) errors.push('Не понял строку «' + s.slice(0, 60) + '»'); else city = s.length <= 25 ? s : '';
     });
     flush();
-    return { ops: ops, bal: bal, errors: errors };
+    return { ops: ops, bal: bal, errors: errors, day: day };
   }
 
   function legs(o) {
@@ -317,7 +326,7 @@ const CORE = (function () {
       .filter(function (x) { return x.n && x.p > 0; });
   }
   function calc(ops) {
-    const bal = {}, lots = {}, res = {}, days = {}, group = {}, H = BigInt(100);
+    const bal = {}, lots = {}, res = {}, days = {}, group = {}, gid = {}, H = BigInt(100);
     const snap = function () { const o = {}; Object.keys(bal).forEach(function (c) { o[c] = num6(bal[c]); }); return o; };
     order(ops).forEach(function (o) {
       let D = days[o.d];
@@ -327,7 +336,8 @@ const CORE = (function () {
       // купленного не может быть больше, чем осталось в кассе
       ['EUR', 'USD'].forEach(function (c) { if (!lots[c] || !lots[c].length) return; const have = lots[c].reduce(function (a, l) { return a + l.q; }, Z), b = bal[c] > Z ? bal[c] : Z; if (have > b) take(lots, c, have - b); }); r.raw = r.p; r.tl = Z;
       if (o.k === 'deal' || o.k === 'extra') { // доплата меняет итог своей сделки, округляется итог целиком
-        const g = o.k === 'extra' ? o.ref : o.id, was = group[g] || Z; group[g] = was + r.raw;
+        // заявка с двумя валютами и доплаты к ней это одна сделка
+        const g = o.k === 'extra' ? gid[o.ref] || o.ref : o.g || o.id, was = group[g] || Z; gid[o.id] = g; group[g] = was + r.raw;
         r.p = whole(group[g]) - whole(was); r.tl = r.raw - r.p; D.tl += r.tl;
       }
       if (o.k === 'bal') { if (!D.n) D.s = snap(); }
@@ -397,6 +407,9 @@ const CORE = (function () {
         if (p.ref === 'prev') p = Object.assign({}, p, { ref: main ? main.id : 0 });
         out.put.push(Object.assign(clean(p, { ops: db.ops.concat(out.put), rates: db.rates }), { id: nextId + i, d: day, t: db.time, rc: db.rates.C, re: db.rates.E, ru: db.rates.U || 1, sh: db.shares, by: db.user, x: false }));
       });
+      const first = {}; // несколько валют в одной заявке получают общий номер
+      q.ops.forEach(function (p, i) { if (p.rq && out.put[i].k === 'deal') (first[p.rq] = first[p.rq] || []).push(out.put[i]); });
+      Object.keys(first).forEach(function (k) { if (first[k].length > 1) first[k].forEach(function (o) { o.g = first[k][0].id; }); });
       out.note = 'Записано: ' + out.put.map(function (o) { return '#' + o.id; }).join(', ');
     } else if (q.action === 'edit') {
       const old = find(q.id); if (old.k === 'bal') fail('Остатки меняются на вкладке «Касса».');
@@ -406,8 +419,9 @@ const CORE = (function () {
       out.put.push(o);
     } else if (q.action === 'del') {
       const old = find(q.id); if (old.k === 'bal') fail('Остатки меняются на вкладке «Касса».');
-      db.ops.forEach(function (x) { if (!x.x && (x.id === old.id || (x.k === 'extra' && x.ref === old.id))) out.put.push(Object.assign({}, x, { x: true })); });
-      out.note = 'Удалено' + (out.put.length > 1 ? ' вместе с доплатой' : '');
+      const mates = old.g ? db.ops.filter(function (x) { return !x.x && x.g === old.g; }).map(function (x) { return x.id; }) : [];
+      db.ops.forEach(function (x) { if (!x.x && (x.id === old.id || mates.indexOf(x.id) >= 0 || (x.k === 'extra' && (x.ref === old.id || mates.indexOf(x.ref) >= 0)))) out.put.push(Object.assign({}, x, { x: true })); });
+      out.note = 'Удалено' + (out.put.length > 1 ? (mates.length > 1 ? ' вместе со всей заявкой' : ' вместе с доплатой') : '');
     } else if (q.action === 'rates') {
       const C = Number(q.C), E = Number(q.E), U = Number(q.U) || db.rates.U || 1;
       if (!(C > 0) || !(E > 0) || C > 1e6 || E > 1e6 || !(U > 0) || U > 1e6) fail('Проверь курсы.');
@@ -450,6 +464,20 @@ const CORE = (function () {
     return out;
   }
 
+  /** Сделки для аналитики: [день, клиент, размер в USDT, прибыль]. Обмен для себя, расходы и движение не входят */
+  function facts(all, r, from) {
+    const by = {}, list = [], own = {};
+    all.forEach(function (o) {
+      if (o.k !== 'deal' && o.k !== 'extra') return;
+      let key = o.k === 'extra' ? own[o.ref] : 'g' + (o.g || o.id);
+      if (o.k === 'deal' && !o.g && o.w && o.note) { const old = 'q' + o.d + o.t + o.w + o.note; if (by[old]) key = old; else { by[old] = by['g' + o.id] = { d: o.d, w: o.w, s: 0, p: 0 }; list.push(by[old]); } } // записи до появления номера заявки
+      own[o.id] = key;
+      let x = by[key]; if (!x) { x = by[key] = { d: o.d, w: o.w, s: 0, p: 0 }; list.push(x); }
+      x.p += num(r.res[o.id].p);
+      if (o.k === 'deal') { const l = legs(o)[0]; x.s += o.u ? Math.abs(o.u) : Math.abs(num(RATED[l[0]] ? value(l[0], l[1], o) : Z)) / o.rc; }
+    });
+    return list.filter(function (x) { return x.d >= from; }).map(function (x) { return [x.d, x.w, Math.round(x.s * 100) / 100, Math.round(x.p * 100) / 100]; });
+  }
   function view(db, opt) {
     const r = calc(db.ops), all = order(db.ops), days = {}, bal = {}, lots = {}, r2 = function (v) { return Math.round(num(v) * 1e4) / 1e4; };
     Object.keys(r.days).forEach(function (k) {
@@ -461,9 +489,15 @@ const CORE = (function () {
     const extra = {}; all.forEach(function (o) { if (o.k === 'extra') extra[o.ref] = (extra[o.ref] || 0) + num(r.res[o.id].p); });
     const from = opt && opt.from || '';
     const ops = all.filter(function (o) { return o.d >= from || (opt && o.d === opt.day); }).map(function (o) {
-      return { id: o.id, d: o.d, t: o.t.slice(0, 5), k: o.k, w: o.w, a1: o.a1, c1: o.c1, a2: o.a2, c2: o.c2, u: o.u, ref: o.ref, rc: o.rc, re: o.re, pr: o.pr, note: o.note, by: o.by, sh: o.sh, ru: o.ru || 1, p: num(r.res[o.id].p), raw: num(r.res[o.id].raw), tl: num(r.res[o.id].tl), ex: extra[o.id] || 0 };
+      return { id: o.id, d: o.d, t: o.t.slice(0, 5), k: o.k, w: o.w, a1: o.a1, c1: o.c1, a2: o.a2, c2: o.c2, u: o.u, ref: o.ref, g: o.g || 0, rc: o.rc, re: o.re, pr: o.pr, note: o.note, by: o.by, sh: o.sh, ru: o.ru || 1, p: num(r.res[o.id].p), raw: num(r.res[o.id].raw), tl: num(r.res[o.id].tl), ex: extra[o.id] || 0 };
     });
-    return { role: 'full', today: db.today, rates: db.rates, bal: bal, lots: lots, days: days, ops: ops, from: from, shares: shares(db.shares), undo: db.last ? db.last.what : '' };
+    return { role: 'full', today: db.today, rates: db.rates, bal: bal, lots: lots, days: days, ops: ops, from: from, shares: shares(db.shares), undo: db.last ? db.last.what : '', facts: opt && opt.facts ? facts(all, r, opt.facts) : [], past: db.past || {} };
+  }
+  /** Расчётный период, в который попадает день: 1–14 или 15–конец месяца */
+  function term(day) {
+    const m = day.slice(0, 8), last = new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)), 0)).getUTCDate(), one = Number(day.slice(8)) <= 14;
+    const mon = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'][Number(day.slice(5, 7)) - 1];
+    return { from: m + (one ? '01' : '15'), to: m + (one ? '14' : last), name: (one ? '1–14 ' : '15–' + last + ' ') + mon };
   }
   /** Предварительная прибыль новой операции при текущих партиях */
   function preview(o, lots, rates) {
@@ -472,7 +506,7 @@ const CORE = (function () {
     if (isSwap(o)) return { p: 0, tl: 0, swap: num(r.p), err: r.err }; // swap: разница с рабочим курсом, только для справки
     return { p: num(whole(r.p)), tl: num(r.p - whole(r.p)), err: r.err };
   }
-  return { isBuy: isBuy, isSwap: isSwap, CASH: CASH, RATED: RATED, cur: cur, parseNum: parseNum, parseRate: parseRate, parseLine: parseLine, parseMessage: parseMessage, legs: legs, calc: calc, act: act, view: view, preview: preview, shares: shares, line: line, f: f, sg: sg, num: num, fail: fail };
+  return { isBuy: isBuy, isSwap: isSwap, CASH: CASH, RATED: RATED, cur: cur, parseNum: parseNum, parseRate: parseRate, parseLine: parseLine, parseMessage: parseMessage, legs: legs, calc: calc, act: act, view: view, preview: preview, term: term, shares: shares, line: line, f: f, sg: sg, num: num, fail: fail };
 })();
 
 const TG = window.Telegram && window.Telegram.WebApp, DEMO = !API;
@@ -485,7 +519,7 @@ const MONG = ['января', 'февраля', 'марта', 'апреля', '�
 const dayName = k => k === S.today ? 'Сегодня' : k === add(S.today, -1) ? 'Вчера' : +k.slice(8) + ' ' + MONG[+k.slice(5, 7) - 1] + (k.slice(0, 4) === S.today.slice(0, 4) ? '' : ' ' + k.slice(0, 4));
 const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 
-let S = null, tab = 'day', day = null, per = 'm', sel = null, busy = false, stale = false, failed = '';
+let S = null, tab = 'day', day = null, per = 't', sel = null, busy = false, stale = false, failed = '';
 let quick = '', qkind = '', qref = 0, qrid = rid(), force = false, query = '', F = null, P = null, sheet = null;
 
 /* ---------- связь с таблицей ---------- */
@@ -518,6 +552,7 @@ function toast(text, bad) { const t = $('#toast'); t.textContent = text; t.class
 /* ---------- расчёт периодов ---------- */
 function period(p) {
   const t = S.today, y = +t.slice(0, 4), m = +t.slice(5, 7), d = +t.slice(8), ymd = (a, b, c) => a + '-' + String(b).padStart(2, '0') + '-' + String(c).padStart(2, '0'), dim = (a, b) => new Date(Date.UTC(a, b, 0)).getUTCDate();
+  if (p === 't') { const c = CORE.term(t), b = CORE.term(add(c.from, -1)), e = add(b.from, d - +c.from.slice(8)); return { from: c.from, pf: b.from, pt: e > b.to ? b.to : e, vs: 'к той же части прошлого периода' }; }
   if (p === 'w') { const fr = add(t, -((new Date(t + 'T00:00:00Z').getUTCDay() + 6) % 7)); return { from: fr, pf: add(fr, -7), pt: add(t, -7), vs: 'к той же части прошлой недели' }; }
   if (p === 'm') { const a = m === 1 ? y - 1 : y, b = m === 1 ? 12 : m - 1; return { from: ymd(y, m, 1), pf: ymd(a, b, 1), pt: ymd(a, b, Math.min(d, dim(a, b))), vs: 'к той же части прошлого месяца' }; }
   return { from: ymd(y, 1, 1), pf: ymd(y - 1, 1, 1), pt: ymd(y - 1, m, Math.min(d, dim(y - 1, m))), vs: 'к той же части прошлого года' };
@@ -553,13 +588,13 @@ function draw() {
   const app = $('#app');
   if (!S) { $('#nav').hidden = true; app.innerHTML = failed ? `<div class="hero"><p style="margin-bottom:16px">${esc(failed)}</p><button class="main" data-a="reload">Повторить</button></div>` : '<div class="hero mut">Загружаю данные из таблицы…</div>'; return; }
   $('#nav').hidden = !owner();
-  let h = DEMO ? '<div class="note">Демо на примере из ТЗ. В таблицу ничего не пишется</div>' : '';
+  let h = DEMO ? '<div class="note">Демо: день из ТЗ, история выдуманная. В таблицу ничего не пишется</div>' : '';
   if (failed) h += `<div class="note">${esc(failed)}</div>`; else if (stale && busy) h += '<div class="note">Прошлые данные, обновляю…</div>';
   app.innerHTML = h + (owner() ? { day: dayView, hist, cash, partners }[tab]() : partnerHome());
   if (tab === 'day' && owner()) quickView();
   const I = { day: '<path d="M4 7h16M4 12h16M4 17h10"/>', hist: '<path d="M5 20V11M12 20V4M19 20v-6"/>', cash: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M15 15h3"/>', partners: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-4 3-6 6-6s6 2 6 6M16 5a3.5 3.5 0 010 6M18 14c2 1 3 3 3 6"/>' };
   const b = (k, n) => `<button data-a="tab" data-v="${k}" class="${tab === k ? 'on' : ''}"><svg viewBox="0 0 24 24" aria-hidden="true">${I[k]}</svg>${n}</button>`;
-  $('#nav').innerHTML = `<div>${b('day', 'День')}${b('hist', 'История')}<button class="add" data-a="new" aria-label="Новая операция"><span><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></button>${b('cash', 'Касса')}${b('partners', 'Доли')}</div>`;
+  $('#nav').innerHTML = `<div>${b('day', 'День')}${b('hist', 'Аналитика')}<button class="add" data-a="new" aria-label="Новая операция"><span><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></button>${b('cash', 'Касса')}${b('partners', 'Доли')}</div>`;
 }
 const hero = (v, t, sub) => `<div class="hero"><span class="mut">${t}</span><b class="${v < 0 ? 'neg' : ''}">${sg(v)}<i>CZK</i></b>${sub ? `<span class="sm">${sub}</span>` : ''}</div>`;
 function setup() {
@@ -570,7 +605,7 @@ function setup() {
 function dayView() {
   const D = dayData(day), ops = S.ops.filter(o => o.d === day && o.k !== 'bal');
   return `<div class="row daynav"><button data-a="go" data-v="-1" aria-label="Предыдущий день"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><strong>${dayName(day)}</strong><button data-a="go" data-v="1" aria-label="Следующий день" ${day >= S.today ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button></div>` + setup() +
-    hero(D.p - D.e, D.e ? 'Чистый итог дня' : 'Прибыль за день', `<span class="mut">${[D.e ? `прибыль ${f(D.p)}, расходы ${f(D.e)}` : '', D.tl ? `на комиссии ${f(D.tl)}` : ''].filter(Boolean).join(', ')}</span>`) +
+    hero(D.p - D.e, D.e ? 'Чистый итог дня' : 'Прибыль за день', `<span class="mut">${[D.e ? `прибыль ${f(D.p)}, расходы ${f(D.e)}` : '', D.tl ? `на комиссии ${f(D.tl)}` : ''].filter(Boolean).join(', ')}${D.e || D.tl ? '<br>' : ''}За период ${CORE.term(day).name}: ${sg(sum(CORE.term(day).from, day).net)}</span>`) +
     (S.rates.C > 0 ? `<div class="inp"><input id="quick" value="${esc(quick)}" placeholder="+81.7K Тёма [3567]" aria-label="Быстрая запись" autocomplete="off" autocorrect="off" autocapitalize="off" enterkeyhint="done" style="font-size:18px"></div><div id="qv"></div>` : '') +
     `<h2>Операции${D.n ? ` <span class="mut" style="font-weight:400">${D.n}: пришло ${D.i}, выдано ${D.o}</span>` : ''}</h2>` +
     (ops.length ? `<div class="list">${ops.map(opRow).join('')}</div>` : `<p class="mut">${D.n ? 'Загружаю операции…' : 'Операций пока нет.'}</p>`) +
@@ -608,18 +643,93 @@ function quickView() {
   const lotIn = one && o.a1 > 0 && !CORE.RATED[o.c1] && o.c1 !== 'USD';
   box.innerHTML = `<div class="sum" style="margin-top:8px"><p><strong>${esc(CORE.line(o))}</strong></p>${lotIn ? `<p class="sm mut">Для ${o.c1} нужна цена покупки. Допиши «за 87600 czk» или внеси через плюс.</p>` : one ? kindPick(o, qkind, qref) : v.html}<button class="main" data-a="qsave" ${v.ok && !lotIn ? '' : 'disabled'}>Записать</button></div>`;
 }
-function hist() {
-  const p = period(per), a = sum(p.from, S.today), b = sum(p.pf, p.pt), y = per === 'y', q = query.trim().toLowerCase();
-  const list = series(y), found = q ? S.ops.filter(o => o.k !== 'bal' && (o.w.toLowerCase().includes(q) || o.note.toLowerCase().includes(q) || String(o.id) === q)).reverse().slice(0, 100) : [];
-  const by = {}; found.forEach(o => (by[o.d] = by[o.d] || []).push(o));
-  const ds = Object.keys(S.days).filter(k => S.days[k].n).sort().reverse();
-  return seg('per', [['w', 'Неделя'], ['m', 'Месяц'], ['y', 'Год']], per) + hero(a.net, 'Чистый итог', `<span class="${cls(a.net - b.net)}">${sg(a.net - b.net)}</span> <span class="mut">${p.vs}</span>`) +
-    `<div class="trio"><div><span>Прибыль</span><strong>${f(a.p)}</strong></div><div><span>Комиссии</span><strong>${f(a.tl)}</strong></div><div><span>Расходы</span><strong>${f(a.e)}</strong></div></div><div style="margin-top:18px">${bars(list)}</div>` +
-    `<div class="inp" style="margin-top:18px"><input id="q" type="search" value="${esc(query)}" placeholder="Найти клиента" aria-label="Найти клиента" style="font-size:17px"></div><div id="hl">${histList(q, by, ds)}</div>`;
+/* ---------- аналитика ---------- */
+let an = 'profit', month = null, span = 0, by = 'p', client = null;
+const CATS = [['до 5 000', '#7d6c33'], ['5 000–10 000', '#b89a42'], ['от 10 000', '#f0d47c']];
+const catOf = s => s < 5000 ? 0 : s < 10000 ? 1 : 2;
+const mName = (k, full) => { const m = MON[+k.slice(5) - 1]; return full ? m[0].toUpperCase() + m.slice(1) + ' ' + k.slice(0, 4) : m.slice(0, 3); };
+const prevM = k => { const y = +k.slice(0, 4), m = +k.slice(5); return m === 1 ? y - 1 + '-12' : y + '-' + String(m - 1).padStart(2, '0'); };
+const pct = (a, b) => b > 0 ? Math.round((a / b - 1) * 100) : null;
+function months() { // последние 12 месяцев; null, если данных за месяц нет
+  const net = {}; for (const k in S.days) if (S.days[k].n) net[k.slice(0, 7)] = (net[k.slice(0, 7)] || 0) + netOf(S.days[k]);
+  for (const k in S.past || {}) net[k] = (net[k] || 0) + S.past[k];
+  const l = []; let k = S.today.slice(0, 7);
+  for (let i = 0; i < 12; i++) { l.unshift({ k, v: k in net ? net[k] : null, now: i === 0 }); k = prevM(k); }
+  return l.map((x, i) => Object.assign(x, { prev: i ? l[i - 1].v : null }));
 }
-function histList(q, by, ds) {
-  if (q) return Object.keys(by).length ? Object.keys(by).sort().reverse().map(k => `<h2>${dayName(k)}</h2><div class="list">${by[k].map(opRow).join('')}</div>`).join('') : '<p class="mut" style="margin-top:20px">За последние 60 дней не нашлось.</p>';
-  return `<h2>По дням</h2>${ds.length ? `<div class="list">${ds.map(k => `<button class="it" data-a="day" data-v="${k}"><div><p>${dayName(k)}</p><p class="sm mut">операций ${S.days[k].n}</p></div><strong class="${cls(netOf(S.days[k]))}">${sg(netOf(S.days[k]))}</strong></button>`).join('')}</div>` : '<p class="mut">Пока пусто.</p>'}`;
+const trend = x => x.v === null || x.prev === null || x.now ? 0 : x.v > x.prev ? 1 : x.v < x.prev ? -1 : 0;
+function monthBars(l) {
+  const W = 360, H = 190, vals = l.map(x => x.v || 0), max = Math.max(0, ...vals), min = Math.min(0, ...vals), sp = max - min || 1, y = v => 20 + (max - v) / sp * (H - 58), w = W / 12;
+  return `<svg class="bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="Чистый итог по месяцам"><line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="#454b39"/>` + l.map((x, i) => {
+    const t = trend(x), c = t > 0 ? 'var(--buy)'  : t < 0 ? 'var(--sell)' : x.now ? 'var(--oil)' : '#8b8e78', on = x.k === month, top = y(Math.max(0, x.v || 0));
+    return `<g data-a="month" data-v="${x.k}"><rect x="${i * w}" y="0" width="${w}" height="${H}" rx="6" fill="${on ? '#262a1e' : 'transparent'}"/>` +
+      (x.v === null ? `<circle cx="${i * w + w / 2}" cy="${y(0) - 5}" r="1.5" fill="#454b39"/>` : `<rect x="${i * w + 5}" y="${top}" width="${w - 10}" height="${Math.max(2, Math.abs(y(x.v) - y(0)))}" rx="3" fill="${c}"/>`) +
+      (t ? `<text x="${i * w + w / 2}" y="${top - 5}" text-anchor="middle" style="fill:${c};font-size:10px">${t > 0 ? '▲' : '▼'}</text>` : '') +
+      `<text x="${i * w + w / 2}" y="${H - 6}" text-anchor="middle"${on ? ' style="fill:var(--ink)"' : ''}>${mName(x.k)}</text></g>`;
+  }).join('') + '</svg>';
+}
+function hist() {
+  return seg('an', [['profit', 'Прибыль'], ['clients', 'Клиенты'], ['cats', 'По суммам']], an) + { profit: anProfit, clients: anClients, cats: anCats }[an]();
+}
+function anProfit() {
+  const l = months(), have = l.filter(x => x.v !== null), done = have.filter(x => !x.now);
+  if (!month || !l.some(x => x.k === month)) month = S.today.slice(0, 7);
+  const total = have.reduce((a, x) => a + x.v, 0), top = done.slice().sort((a, b) => b.v - a.v), x = l.find(z => z.k === month);
+  const best = done.length > 1 ? `<div class="duo"><div><span>Лучший месяц</span><strong>${mName(top[0].k, 1)}</strong><em class="pos">${sg(top[0].v)}</em></div><div><span>Слабый месяц</span><strong>${mName(top[top.length - 1].k, 1)}</strong><em class="${cls(top[top.length - 1].v)}">${sg(top[top.length - 1].v)}</em></div></div>` : '';
+  const keys = Object.keys(S.days).filter(k => k.slice(0, 7) === month && S.days[k].n).sort(), sm = keys.length ? sum(month + '-01', month + '-31') : null, past = (S.past || {})[month], p = x.prev === null ? null : pct(x.v || 0, x.prev);
+  const cmp = x.v === null ? 'Данных за этот месяц нет' : x.now ? 'Месяц ещё идёт' + (x.prev !== null ? `, прошлый закрыли на ${f(x.prev)}` : '') : x.prev === null ? 'Сравнить не с чем' : `<span class="${cls(x.v - x.prev)}">${sg(x.v - x.prev)}${p === null ? '' : ` (${p > 0 ? '+' : ''}${p}%)`}</span> к прошлому месяцу`;
+  const n = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 0)).getUTCDate(), ds = Array.from({ length: n }, (_, i) => { const k = month + '-' + String(i + 1).padStart(2, '0'); return { k, label: i + 1, v: netOf(S.days[k]) }; });
+  const T = CORE.term(S.today), ta = sum(T.from, S.today), halves = [month + '-01', month + '-15'].map(k => { const t = CORE.term(k), a = sum(t.from, t.to); return { t, a }; });
+  return `<div class="sum"><div class="row"><span class="mut">Расчётный период<br>${T.name}</span><strong style="font-size:26px" class="${cls(ta.net)}">${sg(ta.net)}</strong></div><div class="row sm mut"><span>Прибыль ${f(ta.p)}</span><span>Расходы ${f(ta.e)}</span></div></div>` + hero(total, have.length > 1 ? `Чистый итог за 12 месяцев` : 'Чистый итог', '') + monthBars(l) +
+    `<p class="sm mut key"><span class="pos">▲ выше прошлого месяца</span> <span class="neg">▼ ниже</span> <span style="color:var(--oil)">■ идёт сейчас</span></p>` + best +
+    `<h2>${mName(month, 1)}</h2><div class="sum" style="margin-top:0"><strong style="font-size:26px">${x.v === null ? '—' : sg(x.v)} <span class="sm mut">CZK</span></strong><p class="sm mut">${cmp}</p>` +
+    (past !== undefined ? `<p class="sm mut" style="margin-top:6px">Из них ${sg(past)} внесено общей суммой, без разбивки по дням.</p>` : '') +
+    (sm ? `<div class="duo">${halves.map(h => `<div style="background:var(--up)"><span>${h.t.name}</span><strong class="${cls(h.a.net)}">${h.a.n ? sg(h.a.net) : '—'}</strong></div>`).join('')}</div>` : '') +
+    (sm ? `<div style="margin-top:14px">${bars(ds)}</div><div class="row sm" style="margin-top:8px"><span class="mut">Прибыль ${f(sm.p)}</span><span class="mut">Расходы ${f(sm.e)}</span><span class="mut">Комиссии ${f(sm.tl)}</span></div>` : '') + '</div>' +
+    (keys.length ? `<h2>Дни</h2><div class="list">${keys.reverse().map(k => `<button class="it" data-a="day" data-v="${k}"><div><p>${dayName(k)}</p><p class="sm mut">операций ${S.days[k].n}</p></div><strong class="${cls(netOf(S.days[k]))}">${sg(netOf(S.days[k]))}</strong></button>`).join('')}</div>` : '') +
+    (have.length < 12 ? '<p class="sm mut" style="margin-top:16px">Итоги прошлых месяцев внеси боту в чат: <strong>/month 11.2026 350к</strong></p>' : '');
+}
+const spanSeg = () => seg('span', [['0', 'Период'], ['30', '30 дней'], ['90', '90 дней'], ['365', 'Год']], String(span));
+const inSpan = () => { const from = span ? add(S.today, 1 - span) : CORE.term(S.today).from; return (S.facts || []).filter(x => x[0] >= from); };
+const perK = (p, s) => s ? p / s * 1000 : 0; // крон прибыли с каждой 1 000 USDT оборота
+const usdt = x => f(Math.round(x));
+function group(list) {
+  const m = new Map();
+  for (const [d, w, s, p] of list) { const id = w.trim().toLowerCase(), c = m.get(id) || { id, w: w || 'Без имени', s: 0, p: 0, n: 0, last: '' }; c.s += s; c.p += p; c.n++; if (d >= c.last) { c.last = d; if (w) c.w = w; } m.set(id, c); }
+  return [...m.values()];
+}
+const days_ = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+const plural = (n, a, b, c) => n + ' ' + (n % 10 === 1 && n % 100 !== 11 ? a : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? b : c);
+function anClients() {
+  const all = group(inSpan()), l = all.filter(c => c.id), none = all.find(c => !c.id), key = { p: c => c.p, s: c => c.s, m: c => perK(c.p, c.s) }[by];
+  if (!all.length) return spanSeg().replace('class="seg"', 'class="seg" style="margin-top:12px"') + '<p class="mut" style="margin-top:28px">За этот период сделок с клиентами нет.</p>';
+  l.sort((a, b) => key(b) - key(a)); const max = Math.max(1, ...l.map(c => Math.abs(key(c)))), tot = all.reduce((a, c) => a + Math.max(0, c.p), 0), q = query.trim().toLowerCase();
+  const top3 = l.slice().sort((a, b) => b.p - a.p).slice(0, 3).reduce((a, c) => a + Math.max(0, c.p), 0), show = l.map((c, i) => Object.assign(c, { i: i + 1 })).filter(c => !q || c.id.includes(q));
+  const gone = group((S.facts || []).filter(x => x[0] >= add(S.today, -365))).filter(c => c.id && c.p > 0 && days_(c.last, S.today) > 30).sort((a, b) => b.p - a.p).slice(0, 3);
+  return `<div style="margin-top:12px">${spanSeg()}</div>` + (l.length > 3 && tot > 0 ? `<div class="hero" style="padding-bottom:8px"><span class="mut">Три главных клиента приносят</span><b>${Math.round(top3 / tot * 100)}%<i>всей прибыли</i></b></div>` : '<div style="height:16px"></div>') +
+    `<div class="chips">${chip('by', 'p', 'По прибыли', by === 'p')}${chip('by', 's', 'По обороту', by === 's')}${chip('by', 'm', 'По выгоде', by === 'm')}</div>` + (by === 'm' ? '<p class="sm mut" style="margin-top:8px">Сколько крон прибыли приносит каждая 1 000 USDT оборота.</p>' : '') +
+    (l.length > 8 ? `<div class="inp" style="margin-top:12px"><input id="q" type="search" value="${esc(query)}" placeholder="Найти клиента" aria-label="Найти клиента" style="font-size:17px"></div>` : '') +
+    `<div class="list" style="margin-top:12px">${show.map(c => `<button class="it cl" data-a="client" data-v="${esc(c.id)}"><div class="row"><p><span class="mut rk">${c.i}</span><strong>${esc(c.w)}</strong></p><strong class="${by === 's' ? '' : cls(key(c))}">${by === 's' ? usdt(c.s) + ' USDT' : by === 'm' ? f(Math.round(key(c))) : sg(c.p)}</strong></div><div class="row sm mut"><span>${plural(c.n, 'сделка', 'сделки', 'сделок')}, ${usdt(c.s)} USDT</span><span>${by === 'm' ? sg(c.p) + ' CZK' : f(Math.round(perK(c.p, c.s))) + ' с 1 000'}</span></div><div class="level"><i style="width:${Math.abs(key(c)) / max * 100}%${key(c) < 0 ? ';background:var(--sell)' : ''}"></i></div></button>`).join('') || '<div class="it mut">Не нашлось</div>'}</div>` +
+    (none && !q ? `<p class="sm mut" style="margin-top:10px">Без имени: ${plural(none.n, 'сделка', 'сделки', 'сделок')}, прибыль ${sg(none.p)} CZK.</p>` : '') +
+    (gone.length && !q ? `<h2>Давно не было</h2><div class="list">${gone.map(c => `<button class="it" data-a="client" data-v="${esc(c.id)}"><div><p>${esc(c.w)}</p><p class="sm mut">последняя сделка ${dayName(c.last)}</p></div><strong>${plural(days_(c.last, S.today), 'день', 'дня', 'дней')}</strong></button>`).join('')}</div>` : '');
+}
+function cats(list) { const c = CATS.map(() => ({ n: 0, s: 0, p: 0 })); for (const [, , s, p] of list) { const x = c[catOf(s)]; x.n++; x.s += s; x.p += p; } return c; }
+function stack(name, vals, text) {
+  const v = vals.map(x => Math.max(0, x)), t = v.reduce((a, x) => a + x, 0) || 1;
+  return `<div class="stk"><div class="row sm"><span>${name}</span><span class="mut">${text}</span></div><div class="bar" role="img" aria-label="${name}: ${CATS.map((c, i) => c[0] + ' ' + Math.round(v[i] / t * 100) + '%').join(', ')}">${v.map((x, i) => x ? `<i style="flex:${x / t} 0 0;background:${CATS[i][1]}${i ? '' : ';color:var(--ink)'}">${x / t > .1 ? Math.round(x / t * 100) + '%' : ''}</i>` : '').join('')}</div></div>`;
+}
+function anCats() {
+  const l = inSpan(), c = cats(l), t = c.reduce((a, x) => ({ n: a.n + x.n, s: a.s + x.s, p: a.p + x.p }), { n: 0, s: 0, p: 0 });
+  const top = `<div style="margin-top:12px">${spanSeg()}</div>`; if (!t.n) return top + '<p class="mut" style="margin-top:28px">За этот период сделок нет.</p>';
+  return top + `<div class="sum">${stack('Сделки', c.map(x => x.n), String(t.n))}${stack('Оборот', c.map(x => x.s), usdt(t.s) + ' USDT')}${stack('Прибыль', c.map(x => x.p), sg(t.p) + ' CZK')}<div class="legend sm mut">${CATS.map(x => `<span><i style="background:${x[1]}"></i>${x[0]}</span>`).join('')}</div></div>` +
+    c.map((x, i) => `<div class="sum cat" style="border-left:5px solid ${CATS[i][1]}"><div class="row"><strong>${CATS[i][0]} USDT</strong><strong class="${cls(x.p)}">${sg(x.p)}</strong></div>${x.n ? `<dl><div><dt>Сделок</dt><dd>${x.n}</dd></div><div><dt>Оборот</dt><dd>${usdt(x.s)}</dd></div><div><dt>С одной сделки</dt><dd>${f(Math.round(x.p / x.n))}</dd></div><div><dt>С 1 000 USDT</dt><dd>${f(Math.round(perK(x.p, x.s)))}</dd></div></dl>` : '<p class="sm mut">Таких сделок не было</p>'}</div>`).join('') +
+    '<p class="sm mut" style="margin-top:12px">Прибыль в кронах, оборот в USDT. Обмен для своей кассы и расходы сюда не входят.</p>';
+}
+function showClient(id) {
+  const l = (S.facts || []).filter(x => x[1].trim().toLowerCase() === id && x[0] >= add(S.today, -365)), c = group(l)[0]; if (!c) return;
+  const k = cats(l), ms = months().map(m => ({ k: m.k, label: mName(m.k), v: l.filter(x => x[0].slice(0, 7) === m.k).reduce((a, x) => a + x[3], 0) }));
+  open_(head(esc(c.w)) + `<div class="hero" style="padding:8px 0 16px"><span class="mut">Прибыль за год</span><b class="${c.p < 0 ? 'neg' : ''}">${sg(c.p)}<i>CZK</i></b></div>${bars(ms)}<div class="trio" style="margin-top:16px"><div><span>Сделок</span><strong>${c.n}</strong></div><div><span>Оборот, USDT</span><strong>${usdt(c.s)}</strong></div><div><span>С 1 000 USDT</span><strong>${f(Math.round(perK(c.p, c.s)))}</strong></div></div>` +
+    `<h2>Суммы сделок</h2><div class="list">${k.map((x, i) => `<div class="it" style="min-height:48px"><span>${CATS[i][0]}</span><span class="mut">${plural(x.n, 'сделка', 'сделки', 'сделок')}</span></div>`).join('')}</div><h2>Последние сделки</h2><div class="list">${l.slice(-20).reverse().map(x => `<div class="it"><div><p>${usdt(x[2])} USDT</p><p class="sm mut">${dayName(x[0])}</p></div><strong class="${cls(x[3])}">${sg(x[3])}</strong></div>`).join('')}</div>`, 'client');
 }
 function series(y) {
   if (y) { const by = {}; for (const k in S.days) by[k.slice(0, 7)] = (by[k.slice(0, 7)] || 0) + netOf(S.days[k]); return MON.map((m, i) => { const k = S.today.slice(0, 5) + String(i + 1).padStart(2, '0'); return { k, label: m.slice(0, 3), v: by[k] || 0 }; }); }
@@ -628,7 +738,7 @@ function series(y) {
 }
 function bars(list) {
   const W = 360, H = 150, max = Math.max(0, ...list.map(x => x.v)), min = Math.min(0, ...list.map(x => x.v)), sp = max - min || 1, y = v => 6 + (max - v) / sp * (H - 30), w = W / list.length, ev = list.length > 12 ? 5 : 1;
-  return `<svg class="bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="Чистый итог по ${list.length > 12 ? 'дням месяца' : 'месяцам'}"><line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="#454b39"/>` + list.map((x, i) => `<g ${list.length > 12 && x.k <= S.today && owner() ? `data-a="day" data-v="${x.k}"` : ''}><rect x="${i * w}" y="0" width="${w}" height="${H}" fill="transparent"/><rect x="${i * w + w * .16}" y="${y(Math.max(0, x.v))}" width="${w * .68}" height="${Math.max(x.v ? 2 : 0, Math.abs(y(x.v) - y(0)))}" rx="2" fill="${x.v < 0 ? 'var(--sell)' : 'var(--oil)'}"/>${(i + 1) % ev === 0 || !i ? `<text x="${i * w + w / 2}" y="${H - 5}" text-anchor="middle">${x.label}</text>` : ''}</g>`).join('') + '</svg>';
+  return `<svg class="bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="Чистый итог по ${list.length > 12 ? 'дням месяца' : 'месяцам'}"><line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="#454b39"/>` + list.map((x, i) => `<g ${list.length > 12 && x.k <= S.today && owner() && sheet !== 'client' ? `data-a="day" data-v="${x.k}"` : ''}><rect x="${i * w}" y="0" width="${w}" height="${H}" fill="transparent"/><rect x="${i * w + w * .16}" y="${y(Math.max(0, x.v))}" width="${w * .68}" height="${Math.max(x.v ? 2 : 0, Math.abs(y(x.v) - y(0)))}" rx="2" fill="${x.v < 0 ? 'var(--sell)' : 'var(--oil)'}"/>${(i + 1) % ev === 0 || !i ? `<text x="${i * w + w / 2}" y="${H - 5}" text-anchor="middle">${x.label}</text>` : ''}</g>`).join('') + '</svg>';
 }
 function cash() {
   const b = S.bal, lots = Object.keys(S.lots).flatMap(c => S.lots[c].map(l => Object.assign({ c }, l)));
@@ -640,9 +750,9 @@ function cash() {
 }
 function partners() {
   const p = period(per), a = sum(p.from, S.today), names = [...new Set([...S.shares.map(x => x.n), ...Object.keys(a.sh)])];
-  return seg('per', [['w', 'Неделя'], ['m', 'Месяц'], ['y', 'Год']], per) + `<h2>После расходов</h2><div class="list">${names.map(n => { const s = S.shares.find(x => x.n === n); return `<div class="it"><div><p>${esc(n)}</p><p class="sm mut">${s ? s.p + '% сейчас' : 'сейчас не участвует'}</p></div><strong class="${cls(a.sh[n] || 0)}">${sg(a.sh[n] || 0)}</strong></div>`; }).join('')}</div><button class="main" data-a="edit">Изменить доли</button><p class="sm mut" style="margin-top:12px">Новые доли действуют для новых операций. Записанные раньше не меняются.</p>`;
+  return seg('per', [['t', 'Период'], ['m', 'Месяц'], ['y', 'Год']], per) + `<h2>После расходов</h2><div class="list">${names.map(n => { const s = S.shares.find(x => x.n === n); return `<div class="it"><div><p>${esc(n)}</p><p class="sm mut">${s ? s.p + '% сейчас' : 'сейчас не участвует'}</p></div><strong class="${cls(a.sh[n] || 0)}">${sg(a.sh[n] || 0)}</strong></div>`; }).join('')}</div><button class="main" data-a="edit">Изменить доли</button><p class="sm mut" style="margin-top:12px">Новые доли действуют для новых операций. Записанные раньше не меняются.</p>`;
 }
-function partnerHome() { const p = period(per), a = sum(p.from, S.today).net; return seg('per', [['w', 'Неделя'], ['m', 'Месяц'], ['y', 'Год']], per) + hero(a, esc(S.name) + ', доля после расходов') + bars(series(false)) + '<button class="ghost" data-a="reload">Обновить</button>'; }
+function partnerHome() { const p = period(per), a = sum(p.from, S.today).net; return seg('per', [['t', 'Период'], ['m', 'Месяц'], ['y', 'Год']], per) + hero(a, esc(S.name) + ', доля после расходов') + bars(series(false)) + '<button class="ghost" data-a="reload">Обновить</button>'; }
 
 /* ---------- карточки поверх ---------- */
 function open_(html, name) { const s = $('#sheet'), same = sheet === name && !s.hidden, top = s.scrollTop; sheet = name; s.innerHTML = `<div>${html}</div>`; s.hidden = false; s.scrollTop = same ? top : 0; document.body.style.overflow = 'hidden'; try { TG.BackButton.show(); } catch (e) {} }
@@ -724,6 +834,11 @@ document.addEventListener('click', async e => {
     case 'go': { const k = add(day, +v); if (k <= S.today) goDay(k); break; }
     case 'day': goDay(v); break;
     case 'per': per = v; draw(); break;
+    case 'an': an = v; query = ''; draw(); scrollTo(0, 0); break;
+    case 'month': month = v; draw(); break;
+    case 'span': span = +v; draw(); break;
+    case 'by': by = v; draw(); break;
+    case 'client': showClient(v); break;
     case 'reload': if (!busy) { stale = !!S; load(); } break;
     case 'op': showOp(v); break;
     case 'x': if (!busy) close_(); break;
@@ -777,13 +892,19 @@ function demo(q) {
     D = { ops: [], rates: { C: 22.5, E: 1.07604, U: 1 }, shares: 'Я:60; Партнёр:40', today, time: '08:00:00', user: 'демо', last: null, hist: [] };
     run({ action: 'open', bal: { CZK: 1649200, EUR: 77275 } });
     ['-87600 CZK покупка 3900 USD', '-3900 USD Эдгар [4000]', '-1300 CZK Эдгар', '+81.7K CZK Тёма [3567]', '-20000 EUR Мрёжек [22050]', '-23000 CZK МММ [1126]', '+10000 EUR Илья [10581]', '-54000 CZK Вио [2500]', '+36000 CZK Италия [1531]', '-84000 CZK Басс [3850]', '+300000 CZK Илья [12987]'].forEach((l, i) => { D.time = String(9 + Math.floor(i * 40 / 60)).padStart(2, '0') + ':' + String(i * 40 % 60).padStart(2, '0') + ':00'; run({ action: 'add', op: Object.assign(CORE.parseLine(l), i === 2 ? { k: 'extra', ref: 4 } : {}) }); });
+    // выдуманная история, чтобы было что показать в аналитике
+    let z = 11; const R = () => (z = z * 16807 % 2147483647) / 2147483647, who = [['Илья', 9, 1.045], ['Тёма', 4, 1.02], ['Вио', 6, 1.03], ['Басс', 14, 1.016], ['Эдгар', 3, 1.03], ['@Polaris025', 2, 1.035], ['МММ', 7, 1.028], ['@Unic0rn23', 16, 1.012], ['Италия', 1.5, 1.05], ['габбин', 11, 1.035]];
+    const mood = [.9, 1.1, .55, 1.25, 1.4, .8, 1.05, 1.6, 1.2]; let id = 1000;
+    for (let i = 250; i > 0; i--) { const d0 = add(today, -i), k = mood[Math.floor((250 - i) / 28)] || 1; if (new Date(d0).getUTCDay() === 0) continue; for (let n = Math.floor(R() * 3.4 * k); n > 0; n--) { const c = who[Math.floor(R() * (i < 45 ? 8 : 10))], u = Math.round(c[1] * 1000 * (.4 + R() * 1.1)), buy = R() < .5, czk = Math.round(u * 22.5 * (buy ? 1 + (c[2] - 1) * (R() * 1.3 + .1) : 1 - (c[2] - 1) * (R() * 1.3 + .1)) / 100) * 100; D.ops.push({ id: ++id, d: d0, t: '1' + n + ':15:00', k: 'deal', w: c[0], a1: buy ? czk : -czk, c1: 'CZK', a2: 0, c2: '', u: buy ? -u : u, ref: 0, rc: 22.5, re: 1.07604, ru: 1, pr: 0, note: '', sh: D.shares, by: 'демо', x: false }); } if (i % 30 === 5) D.ops.push({ id: ++id, d: d0, t: '19:00:00', k: 'exp', w: '', a1: -18000, c1: 'CZK', a2: 0, c2: '', u: 0, ref: 0, rc: 22.5, re: 1.07604, ru: 1, pr: 0, note: 'аренда', sh: D.shares, by: 'демо', x: false }); }
+    const back = CORE.calc(D.ops.filter(o => o.id > 1000)).bal; ['CZK', 'USDT'].forEach((c, i) => D.ops.push({ id: ++id, d: add(today, -251), t: '00:00:00', k: 'bal', w: '', a1: c === 'CZK' ? -Number(back.CZK) / 1e6 : 0, c1: c === 'CZK' ? c : '', a2: 0, c2: '', u: c === 'USDT' ? -Number(back.USDT) / 1e6 : 0, ref: 0, rc: 22.5, re: 1.07604, ru: 1, pr: 0, note: '', sh: '', by: '', x: false }));
+    let pm = add(today, -250).slice(0, 7); D.past = {}; [74000, 96000, 81000].forEach(v => { pm = prevM(pm); D.past[pm] = v; });
     D.hist = []; D.last = null;
   }
   try {
     let note = ''; D.time = '23:' + String(Math.min(59, D.ops.length)).padStart(2, '0') + ':' + String(new Date().getSeconds()).padStart(2, '0');
     if (q.action === 'partners') { D.shares = q.shares.split(', ').map(z => z.replace(/ (\S+)$/, ':$1')).join('; '); note = 'Новые доли действуют для новых операций'; }
     else if (q.action !== 'state') note = run(q);
-    return { ok: true, note, state: JSON.parse(JSON.stringify(CORE.view(D, { from: '' }))) };
+    return { ok: true, note, state: JSON.parse(JSON.stringify(CORE.view(D, { from: add(D.today, -60), day: q.day || day, facts: add(D.today, -400) }))) };
   } catch (e) { if (!e.user) throw e; return { ok: false, dup: !!e.dup, error: e.message }; }
 }
 
