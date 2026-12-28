@@ -78,13 +78,13 @@ const API = 'https://script.google.com/macros/s/AKfycbxdsrDicNo8XnHbeqqwbv1lCy7Z
 /* ===================== РАСЧЁТНОЕ ЯДРО (одинаковое в скрипте и в приложении) =====================
  * Всё считается в целых числах BigInt, поэтому копейки не теряются. Округление только при показе.
  * Курсы: rc = крон за 1 USDT, re = USDT за 1 EUR. CZK, EUR и USDT оцениваются по рабочему курсу,
- * остальные валюты (USD и др.) по цене покупки, партиями: первой уходит самая ранняя.
- * U = USDT за 1 USD: цена долларов, про которые не известно, почём их купили (остаток на утро, внесли в кассу).
+ * USD так же, ru = USDT за 1 USD. Исключение: EUR и USD, купленные в обменнике («-250к +10000€»), помнят свою цену
+ * и уходят клиенту первыми. Валюты без рабочего курса (GBP, PLN, CHF) всегда считаются по цене покупки.
  */
 const CORE = (function () {
   const Z = BigInt(0), M = BigInt(1000000), M2 = M * M;
   const CASH = ['CZK', 'EUR', 'USD', 'USDC', 'GBP', 'PLN', 'CHF'];
-  const RATED = { CZK: 1, EUR: 1, USDT: 1, USDC: 1 }; // USDC считается как USDT, но остаток отдельный
+  const RATED = { CZK: 1, EUR: 1, USD: 1, USDT: 1, USDC: 1 }; // USDC считается как USDT, но остаток отдельный
   const NAMES = {
     CZK: ['czk', 'kc', 'kč', 'крон', 'крона', 'кроны', 'крону', 'кч', 'чк'], EUR: ['eur', 'euro', 'евро', '€'],
     USD: ['usd', 'доллар', 'доллара', 'долларов', 'дол', '$', 'баксов', 'бакса', 'бакс'], USDT: ['usdt', 'юсдт', 'усдт', 'тезер'], USDC: ['usdc', 'юсдц', 'усдц', 'юсдс'],
@@ -159,6 +159,7 @@ const CORE = (function () {
 
   /** Сумма из заявки: «17740€ + 200$», «18245+190=18 435 юсдт» */
   function side(s, note) {
+    const had = note.length;
     s = String(s).replace(/\([^)]*\)/g, ' ').replace(/(^|\s)((?:erc|trc|bep|ерц|трц|беп)[\s-]?20)(?=\s|$)/gi, function (m, a, b) { note.push(b.toUpperCase().replace('ЕРЦ', 'ERC').replace('ТРЦ', 'TRC').replace('БЕП', 'BEP')); return ' '; });
     const eq = s.split('='), one = new RegExp('^\\s*' + N + '\\s*([^\\s\\d]+)?\\s*$', 'i');
     if (eq.length > 2) return { error: 'два знака «=»' };
@@ -168,8 +169,11 @@ const CORE = (function () {
     };
     const parts = eq[0].split('+').map(read), total = eq[1] === undefined ? null : read(eq[1]);
     if (parts.indexOf(null) >= 0 || (eq[1] !== undefined && !total)) return { error: 'не понял «' + s.trim() + '»' };
+    // «200к» без значка это кроны, даже если рядом евро; исключение: валюта указана после «=»
+    eq[0].split('+').forEach(function (t, i) { if (!parts[i].c && !(total && total.c) && /\d\s*[kкKК]\s*$/.test(t)) parts[i].c = 'CZK'; });
     let last = total && total.c || '';
     for (let i = parts.length - 1; i >= 0; i--) { if (parts[i].c) last = parts[i].c; else parts[i].c = last; }
+    if (note.length > had) parts.forEach(function (p) { p.c = p.c || 'USDT'; }); // «2250 трц20»: указана сеть, значит USDT
     if (parts.concat(total || []).every(function (p) { return !p.c; }) && /\d\s*[kкKК](?![a-zа-яё])/i.test(s)) parts.forEach(function (p) { p.c = 'CZK'; }); // «200к» без значка это кроны
     if (parts.some(function (p) { return !p.c; })) return { error: 'нет валюты в «' + s.trim() + '»' };
     if (total) {
@@ -187,6 +191,14 @@ const CORE = (function () {
     const join = function (l) { return l.every(function (p) { return p.c === l[0].c; }) ? [{ v: num6(l.reduce(function (x, p) { return x + big(p.v); }, Z)), c: l[0].c }] : l; };
     let x = a.parts, y = b.parts;
     if (x.length !== y.length) { x = join(x); y = join(y); }
+    // «2250 USDT за 2070€ + 500кч»: крупная сумма это сделка, остальное доплата к ней
+    const rest = [], rough = function (p) { return p.c === 'CZK' ? p.v / 22 : p.v; };
+    const thin = function (l, sg) {
+      l = l.slice().sort(function (p, q) { return rough(q) - rough(p); });
+      l.slice(1).forEach(function (p) { rest.push({ v: sg * p.v, c: p.c }); }); return l.slice(0, 1);
+    };
+    const flat = function (l) { return l.every(function (p) { return RATED[p.c]; }); };
+    if (x.length === 1 && y.length > 1 && flat(y)) y = thin(y, -1); else if (y.length === 1 && x.length > 1 && flat(x)) x = thin(x, 1);
     if (x.length !== y.length) return { error: 'Не ясно, что за что. Напиши разбивку, например: 18245+190=18435 USDT.' };
     const own = ours.map(function (n) { return n.toLowerCase(); });
     const w = r.who.filter(function (n, i) { return own.indexOf(n.toLowerCase()) < 0 && r.who.indexOf(n) === i; }).join(' / ');
@@ -194,7 +206,7 @@ const CORE = (function () {
       const q = y[i], o = { a1: 0, c1: '', a2: 0, c2: '', u: 0, w: w, note: note.join(', '), k: 'deal' };
       [[p.c, p.v], [q.c, -q.v]].forEach(function (l) { if (l[0] === 'USDT') o.u += l[1]; else if (!o.a1) { o.a1 = l[1]; o.c1 = l[0]; } else { o.a2 = l[1]; o.c2 = l[0]; } });
       return o;
-    }) };
+    }).concat(rest.map(function (p) { const t = p.c === 'USDT'; return { a1: t ? 0 : p.v, c1: t ? '' : p.c, a2: 0, c2: '', u: t ? p.v : 0, w: w, note: note.join(', '), k: 'extra', ref: 'prev' }; })) };
   }
   /** Разбирает сообщение целиком: заявки, строки «+200к Илья [8489]», «Остаток». */
   function parseMessage(text, ours) {
@@ -211,6 +223,13 @@ const CORE = (function () {
         if (key) r[key] = v; else if (k !== 'пароль' && k !== 'код') { const n = v.match(/@\w+/g) || (v ? [v] : []); n.forEach(function (x) { r.who.push(x); }); }
         return;
       }
+      // в остатке бывает минус: «-50к». Строка с именем, скобками или словами это уже операция
+      const minus = inBal && s.match(new RegExp('^[\\-−–]\\s*' + N + '\\s*([^\\s\\d\\[\\]]+)?\\s*(?:\\([^)]*\\))?\\s*$', 'i'));
+      if (minus && (!minus[2] || cur(minus[2]))) {
+        const v = parseNum(minus[1]), c = minus[2] ? cur(minus[2]) : 'CZK';
+        if (isNaN(v)) errors.push('Остаток: не понял «' + s + '»'); else bal[c] = num6(big(bal[c] || 0) - big(v));
+        return;
+      }
       if (/^[+\-−–]\s*\d/.test(s)) { flush(); inBal = false; const o = parseLine(s); if (o.error) { errors.push(o.error); pair = null; return; }
         // две строки подряд, минус и плюс в разных валютах: это один обмен
         const one = function (z) { return z && !z.k && legs(z).length === 1; };
@@ -224,8 +243,8 @@ const CORE = (function () {
       const t = s.match(/^остат[а-яё]*(?:\s+касс[а-яё]*)?\s*:?\s*(.*)$/i);
       if (t && !/^\S+\s+[a-zа-яё]/i.test(s)) { flush(); inBal = true; bal = bal || {}; if (!t[1]) return; }
       if (inBal) {
-        const l = (t ? t[1] : s).replace(/\([^)]*\)/g, ' '), n = l.match(new RegExp('^\\s*' + N + '\\s*([^\\s\\d]+)?\\s*$', 'i')), v = n ? parseNum(n[1]) : NaN, c = n && n[2] ? cur(n[2]) : 'CZK';
-        if (!(v >= 0) || !c) errors.push('Остаток: не понял «' + s + '»'); else bal[c] = num6(big(bal[c] || 0) + big(v));
+        const l = (t ? t[1] : s).replace(/\([^)]*\)/g, ' '), n = l.match(new RegExp('^\\s*([\\-−–]?)\\s*' + N + '\\s*([^\\s\\d]+)?\\s*$', 'i')), v = n ? parseNum(n[2]) * (n[1] ? -1 : 1) : NaN, c = n && n[3] ? cur(n[3]) : 'CZK';
+        if (isNaN(v) || !c) errors.push('Остаток: не понял «' + s + '»'); else bal[c] = num6(big(bal[c] || 0) + big(v));
         return;
       }
       if (r && r.get && r.give) flush();
@@ -245,7 +264,7 @@ const CORE = (function () {
   function value(c, a, o) { // стоимость в кронах, 18 знаков
     if (c === 'CZK') return a * M2;
     if (c === 'USDT' || c === 'USDC') return a * big(o.rc) * M;
-    return a * big(o.re) * big(o.rc);
+    return a * big(c === 'USD' ? o.ru || 1 : o.re) * big(o.rc);
   }
   function take(lots, c, qty) { // списывает партии с самой ранней, возвращает их цену
     const list = lots[c] = lots[c] || []; let cost = Z;
@@ -256,31 +275,38 @@ const CORE = (function () {
     }
     return { cost: cost, miss: qty };
   }
+  /** Во что нам обошлась выданная валюта: сначала уходит купленная в обменнике, по своей цене, остальное по рабочему курсу */
+  function spent(c, qty, o, lots) {
+    if (c === 'CZK' || c === 'USDT' || c === 'USDC') return { cost: value(c, qty, o), err: '' };
+    const t = take(lots, c, qty);
+    return RATED[c] ? { cost: t.cost + value(c, t.miss, o), err: '' } : { cost: t.cost, err: t.miss > Z ? c : '' };
+  }
   /** Прибыль одной операции в кронах (18 знаков). Меняет lots */
   function evalOp(o, lots) {
-    const plain = o.k === 'bal' || o.k === 'move' || o.k === 'swap';
+    const plain = o.k === 'bal' || o.k === 'move', swap = o.k === 'swap', two = legs(o).length === 2;
     let v = Z, err = '', into = null;
+    const put = function (l, cost) { (lots[l[0]] = lots[l[0]] || []).push({ q: l[1], cost: cost, d: o.d }); };
     legs(o).forEach(function (l) {
       const c = l[0], a = l[1];
-      if (RATED[c]) { if (!plain) v += value(c, a, o); return; }
-      if (a < Z) { const t = take(lots, c, -a); if (!plain) v -= t.cost; if (t.miss > Z) err = c; }
+      if (a < Z) {
+        if (plain && RATED[c]) return;
+        const t = spent(c, -a, o, lots); v -= t.cost; err = err || t.err;
+      } else if (RATED[c] && !swap) v += value(c, a, o);
       else into = l;
     });
     if (into) {
-      let cost = plain || !(o.a2 || o.u) ? into[1] * big(o.pr) * M : (v < Z ? -v : Z);
-      if (!plain) v += cost;
-      if (!plain && !(o.a2 || o.u)) v = cost;
-      (lots[into[0]] = lots[into[0]] || []).push({ q: into[1], cost: cost, d: o.d });
+      if (swap) { if (into[0] !== 'CZK') put(into, -v); }     // купили в обменнике: цена запоминается
+      else { const cost = plain || !two ? into[1] * big(o.pr) * M : (v < Z ? -v : Z); put(into, cost); v += cost; }
     }
-    return { p: plain ? Z : v, err: err };
+    return { p: plain || swap ? Z : v, err: err };
   }
   /** Прибыль сделки вместе с доплатами округляется вниз до 100 крон, хвостик идёт на комиссии. Убыток не округляется */
   const STEP = BigInt(100) * M2 * M;
   function whole(v) { return v > Z ? v / STEP * STEP : v; }
   /** Покупка валюты в запас: прибыль появится при выдаче */
   function isBuy(o) { return (o.k === 'deal' || (!!o.a1 && !!(o.a2 || o.u))) && legs(o).some(function (l) { return !RATED[l[0]] && l[1] > Z; }); }
-  /** Обмен крон и евро для своей кассы: клиента нет, в прибыль не идёт */
-  function isSwap(o) { return !o.w && !o.u && !!o.a1 && !!o.a2 && [o.c1, o.c2].every(function (c) { return c === 'CZK' || c === 'EUR'; }); }
+  /** Обмен наличных для своей кассы: ни клиента, ни USDT. Сам в прибыль не идёт */
+  function isSwap(o) { return !o.w && !o.u && !!o.a1 && !!o.a2 && o.c1 !== 'USDC' && o.c2 !== 'USDC'; }
   function order(ops) {
     return ops.filter(function (o) { return !o.x; }).sort(function (a, b) {
       const x = a.d + a.t, y = b.d + b.t; return x < y ? -1 : x > y ? 1 : a.id - b.id;
@@ -297,7 +323,9 @@ const CORE = (function () {
       let D = days[o.d];
       if (!D) D = days[o.d] = { p: Z, tl: Z, e: Z, n: 0, i: 0, o: 0, s: snap(), c: null, sh: {} };
       legs(o).forEach(function (l) { bal[l[0]] = (bal[l[0]] || Z) + l[1]; });
-      const r = evalOp(o, lots); res[o.id] = r; r.raw = r.p; r.tl = Z;
+      const r = evalOp(o, lots); res[o.id] = r;
+      // купленного не может быть больше, чем осталось в кассе
+      ['EUR', 'USD'].forEach(function (c) { if (!lots[c] || !lots[c].length) return; const have = lots[c].reduce(function (a, l) { return a + l.q; }, Z), b = bal[c] > Z ? bal[c] : Z; if (have > b) take(lots, c, have - b); }); r.raw = r.p; r.tl = Z;
       if (o.k === 'deal' || o.k === 'extra') { // доплата меняет итог своей сделки, округляется итог целиком
         const g = o.k === 'extra' ? o.ref : o.id, was = group[g] || Z; group[g] = was + r.raw;
         r.p = whole(group[g]) - whole(was); r.tl = r.raw - r.p; D.tl += r.tl;
@@ -311,7 +339,6 @@ const CORE = (function () {
     return { bal: bal, lots: lots, res: res, days: days };
   }
 
-  function usd(r) { return Number((r.U * r.C).toFixed(6)); } // рабочая цена доллара в кронах
   /** Проверяет операцию и приводит к виду для записи */
   function clean(q, db) {
     const n = function (v) { v = Number(v) || 0; if (!isFinite(v) || Math.abs(v) > 1e10) fail('Слишком большое число.'); return Number(v.toFixed(6)); };
@@ -333,7 +360,7 @@ const CORE = (function () {
         if (!db.ops.some(function (x) { return x.id === o.ref && !x.x && x.k === 'deal'; })) fail('Выбери сделку, к которой относится доплата.');
       }
       if (o.k === 'exp' && l[0][1] > Z) fail('Расход это выдача, а не поступление.');
-      if (l[0][1] > Z && !RATED[l[0][0]]) { o.pr = Number(q.pr) || (l[0][0] === 'USD' ? usd(db.rates) : 0); if (!(o.pr > 0) || !isFinite(o.pr)) fail('Для поступления ' + l[0][0] + ' нужна цена в кронах за единицу.'); }
+      if (l[0][1] > Z && !RATED[l[0][0]]) { o.pr = Number(q.pr); if (!(o.pr > 0) || !isFinite(o.pr)) fail('Для поступления ' + l[0][0] + ' нужна цена в кронах за единицу.'); }
     }
     return o;
   }
@@ -358,14 +385,18 @@ const CORE = (function () {
     if (q.action === 'add') {
       needRates();
       const o = clean(q.op || {}, db);
-      Object.assign(o, { id: nextId, d: day, t: db.time, rc: db.rates.C, re: db.rates.E, sh: db.shares, by: db.user, x: false });
+      Object.assign(o, { id: nextId, d: day, t: db.time, rc: db.rates.C, re: db.rates.E, ru: db.rates.U || 1, sh: db.shares, by: db.user, x: false });
       const sec = function (t) { const p = t.split(':'); return p[0] * 3600 + p[1] * 60 + Number(p[2] || 0); };
       if (!q.force && db.ops.some(function (x) { return !x.x && x.d === o.d && x.a1 === o.a1 && x.c1 === o.c1 && x.a2 === o.a2 && x.u === o.u && x.w === o.w && Math.abs(sec(x.t) - sec(o.t)) < 180; })) fail('Такая же операция только что записана. Это точно ещё одна?', true);
       out.put.push(o);
     } else if (q.action === 'batch') { // несколько операций одним сообщением
       needRates();
       if (!(q.ops || []).length) fail('Нечего записывать.');
-      q.ops.forEach(function (p, i) { out.put.push(Object.assign(clean(p, db), { id: nextId + i, d: day, t: db.time, rc: db.rates.C, re: db.rates.E, sh: db.shares, by: db.user, x: false })); });
+      q.ops.forEach(function (p, i) {
+        const main = out.put.filter(function (o) { return o.k === 'deal'; }).pop();
+        if (p.ref === 'prev') p = Object.assign({}, p, { ref: main ? main.id : 0 });
+        out.put.push(Object.assign(clean(p, { ops: db.ops.concat(out.put), rates: db.rates }), { id: nextId + i, d: day, t: db.time, rc: db.rates.C, re: db.rates.E, ru: db.rates.U || 1, sh: db.shares, by: db.user, x: false }));
+      });
       out.note = 'Записано: ' + out.put.map(function (o) { return '#' + o.id; }).join(', ');
     } else if (q.action === 'edit') {
       const old = find(q.id); if (old.k === 'bal') fail('Остатки меняются на вкладке «Касса».');
@@ -378,10 +409,10 @@ const CORE = (function () {
       db.ops.forEach(function (x) { if (!x.x && (x.id === old.id || (x.k === 'extra' && x.ref === old.id))) out.put.push(Object.assign({}, x, { x: true })); });
       out.note = 'Удалено' + (out.put.length > 1 ? ' вместе с доплатой' : '');
     } else if (q.action === 'rates') {
-      const C = Number(q.C), E = Number(q.E), U = Number(q.U) || db.rates.U || 1, was = usd(db.rates);
+      const C = Number(q.C), E = Number(q.E), U = Number(q.U) || db.rates.U || 1;
       if (!(C > 0) || !(E > 0) || C > 1e6 || E > 1e6 || !(U > 0) || U > 1e6) fail('Проверь курсы.');
       out.rates = { C: C, E: E, U: U };
-      if (q.recalc) db.ops.forEach(function (o) { if (o.x || o.d !== db.today) return; const pr = o.pr && o.c1 === 'USD' && Math.abs(o.pr - was) < 1e-5 ? usd(out.rates) : o.pr; if (o.rc !== C || o.re !== E || o.pr !== pr) out.put.push(Object.assign({}, o, { rc: C, re: E, pr: pr })); });
+      if (q.recalc) db.ops.forEach(function (o) { if (!o.x && o.d === db.today && (o.rc !== C || o.re !== E || (o.ru || 1) !== U)) out.put.push(Object.assign({}, o, { rc: C, re: E, ru: U })); });
       out.note = 'Рабочий курс сохранён';
     } else if (q.action === 'open') { // остатки на начало дня
       needRates();
@@ -389,11 +420,12 @@ const CORE = (function () {
       let id = nextId;
       Object.keys(q.bal || {}).forEach(function (c) {
         if (c !== 'USDT' && CASH.indexOf(c) < 0) fail('Неизвестная валюта ' + c);
-        const want = Number(q.bal[c]); if (!isFinite(want) || Math.abs(want) > 1e10 || want < 0) fail('Проверь остаток ' + c);
+        const want = Number(q.bal[c]); if (!isFinite(want) || Math.abs(want) > 1e10 ) fail('Проверь остаток ' + c);
+        if (want < 0 && !RATED[c]) fail('Минус по ' + c + ' записать нельзя: эта валюта учитывается по цене покупки. Запиши долг в USDT или кронах.');
         const diff = num6(big(want) - (r.bal[c] || Z)); if (!diff) return;
-        const pr = Number((q.price || {})[c]) || (c === 'USD' ? usd(db.rates) : 0);
+        const pr = Number((q.price || {})[c]);
         if (diff > 0 && !RATED[c] && !(pr > 0)) fail('Для ' + c + ' нужна цена покупки в кронах.');
-        out.put.push({ id: id++, d: day, t: '00:00:00', k: 'bal', w: '', a1: c === 'USDT' ? 0 : diff, c1: c === 'USDT' ? '' : c, a2: 0, c2: '', u: c === 'USDT' ? diff : 0, ref: 0, rc: db.rates.C, re: db.rates.E, pr: diff > 0 && !RATED[c] ? pr : 0, note: 'остаток на начало дня', sh: '', by: db.user, x: false });
+        out.put.push({ id: id++, d: day, t: '00:00:00', k: 'bal', w: '', a1: c === 'USDT' ? 0 : diff, c1: c === 'USDT' ? '' : c, a2: 0, c2: '', u: c === 'USDT' ? diff : 0, ref: 0, rc: db.rates.C, re: db.rates.E, ru: db.rates.U || 1, pr: diff > 0 && !RATED[c] ? pr : 0, note: 'остаток на начало дня', sh: '', by: db.user, x: false });
       });
       out.note = out.put.length ? 'Остатки сохранены' : 'Остатки уже такие';
     } else if (q.action === 'undo') {
@@ -429,14 +461,14 @@ const CORE = (function () {
     const extra = {}; all.forEach(function (o) { if (o.k === 'extra') extra[o.ref] = (extra[o.ref] || 0) + num(r.res[o.id].p); });
     const from = opt && opt.from || '';
     const ops = all.filter(function (o) { return o.d >= from || (opt && o.d === opt.day); }).map(function (o) {
-      return { id: o.id, d: o.d, t: o.t.slice(0, 5), k: o.k, w: o.w, a1: o.a1, c1: o.c1, a2: o.a2, c2: o.c2, u: o.u, ref: o.ref, rc: o.rc, re: o.re, pr: o.pr, note: o.note, by: o.by, sh: o.sh, p: num(r.res[o.id].p), raw: num(r.res[o.id].raw), tl: num(r.res[o.id].tl), ex: extra[o.id] || 0 };
+      return { id: o.id, d: o.d, t: o.t.slice(0, 5), k: o.k, w: o.w, a1: o.a1, c1: o.c1, a2: o.a2, c2: o.c2, u: o.u, ref: o.ref, rc: o.rc, re: o.re, pr: o.pr, note: o.note, by: o.by, sh: o.sh, ru: o.ru || 1, p: num(r.res[o.id].p), raw: num(r.res[o.id].raw), tl: num(r.res[o.id].tl), ex: extra[o.id] || 0 };
     });
     return { role: 'full', today: db.today, rates: db.rates, bal: bal, lots: lots, days: days, ops: ops, from: from, shares: shares(db.shares), undo: db.last ? db.last.what : '' };
   }
   /** Предварительная прибыль новой операции при текущих партиях */
   function preview(o, lots, rates) {
     const l = {}; Object.keys(lots).forEach(function (c) { l[c] = lots[c].map(function (x) { return { q: big(x.q), cost: big(x.cost) * M2, d: x.d }; }); });
-    const r = evalOp(Object.assign({ rc: rates.C, re: rates.E, pr: 0 }, o, isSwap(o) ? { k: 'deal' } : {}), l);
+    const r = evalOp(Object.assign({ rc: rates.C, re: rates.E, ru: rates.U || 1, pr: 0 }, o, isSwap(o) ? { k: 'deal' } : {}), l);
     if (isSwap(o)) return { p: 0, tl: 0, swap: num(r.p), err: r.err }; // swap: разница с рабочим курсом, только для справки
     return { p: num(whole(r.p)), tl: num(r.p - whole(r.p)), err: r.err };
   }
@@ -561,7 +593,7 @@ function verdict(o, k, ref) { // {html, ok}
     if (l[0][0] === l[1][0]) return { html: '<p class="neg">Обе стороны в одной валюте.</p>' };
     const p = CORE.preview(o, S.lots, S.rates);
     if (p.err) return { html: `<p class="neg">В кассе нет столько ${p.err}. Сначала запиши покупку.</p>` };
-    if (CORE.isSwap(o)) return { ok: true, html: `<p><strong>Обмен для кассы</strong></p><p class="sm mut">В прибыль не идёт.${Math.abs(p.swap) >= .5 ? ` По рабочему курсу ${p.swap < 0 ? 'дороже' : 'дешевле'} на ${f(Math.abs(p.swap))} CZK.` : ''} Если это сделка с клиентом, допиши имя.</p>` };
+    if (CORE.isSwap(o)) return { ok: true, html: `<p><strong>${(o.a1 > 0 ? o.c1 : o.c2) === 'CZK' ? 'Продажа валюты' : 'Покупка в обменнике'}</strong></p><p class="sm mut">${(o.a1 > 0 ? o.c1 : o.c2) === 'CZK' ? 'В прибыль не идёт.' : 'Прибыль появится, когда выдашь клиенту.'} Если это сделка с клиентом, допиши имя.</p>` };
     if (CORE.isBuy(o)) { const x = o.a1 > 0 ? [o.a1, o.c1, o.a2 || o.u, o.a2 ? o.c2 : 'USDT'] : [o.a2, o.c2, o.a1 || o.u, o.a1 ? o.c1 : 'USDT']; return { ok: true, html: `<div class="row"><span class="mut">Покупка по</span><strong>${f(Math.abs(x[2] / x[0]))} ${x[3]}</strong></div><p class="sm mut">Прибыль появится, когда выдашь ${x[1]} клиенту.</p>` }; }
     return { ok: true, html: `<div class="row"><span class="mut">Прибыль</span><strong style="font-size:22px" class="${cls(p.p)}">${sg(p.p)} CZK</strong></div>${p.tl ? `<div class="row sm mut"><span>На комиссии</span><span>${f(p.tl)} CZK</span></div>` : ''}` };
   }
@@ -600,9 +632,10 @@ function bars(list) {
 }
 function cash() {
   const b = S.bal, lots = Object.keys(S.lots).flatMap(c => S.lots[c].map(l => Object.assign({ c }, l)));
-  const cap = (b.CZK || 0) + ((b.USDT || 0) + (b.USDC || 0)) * S.rates.C + (b.EUR || 0) * S.rates.E * S.rates.C + lots.reduce((a, l) => a + l.cost, 0);
+  const own = c => (b[c] || 0) - (S.lots[c] || []).reduce((a, l) => a + l.q, 0);
+  const cap = (b.CZK || 0) + ((b.USDT || 0) + (b.USDC || 0)) * S.rates.C + (own('EUR') * S.rates.E + own('USD') * (S.rates.U || 1)) * S.rates.C + lots.reduce((a, l) => a + l.cost, 0);
   return setup() + hero(cap, 'Капитал по рабочему курсу').replace('+', '') + `<div class="list">${money(b)}</div>` +
-    (lots.length ? `<h2>Куплено и ждёт клиента</h2><div class="list">${lots.map(l => `<div class="it"><div><p><strong>${f(l.q)}</strong> ${l.c}</p><p class="sm mut">${dayName(l.d)}, по ${f(l.cost / l.q)} CZK</p></div><strong>${f(l.cost)} CZK</strong></div>`).join('')}</div>` : '') +
+    (lots.length ? `<h2>Куплено в обменнике</h2><div class="list">${lots.map(l => `<div class="it"><div><p><strong>${f(l.q)}</strong> ${l.c}</p><p class="sm mut">${dayName(l.d)}, по ${f(l.cost / l.q)} CZK</p></div><strong>${f(l.cost)} CZK</strong></div>`).join('')}</div>` : '') +
     `<h2>Рабочий курс</h2><button class="list" style="display:block;width:100%" data-a="rates"><div class="it"><span>1 USDT</span><strong>${S.rates.C || '…'} CZK</strong></div><div class="it"><span>1 EUR</span><strong>${S.rates.E || '…'} USDT</strong></div><div class="it"><span>1 USD</span><strong>${S.rates.U || 1} USDT</strong></div></button><button class="main" data-a="rates">Сменить курс</button><button class="ghost" data-a="open">Изменить остатки на утро</button>`;
 }
 function partners() {
@@ -666,7 +699,7 @@ function formView() {
 function ratesForm() {
   F = { rid: rid() };
   const n = S.ops.filter(o => o.d === S.today && o.k !== 'bal').length;
-  open_(head('Рабочий курс') + field('rC', '1 USDT, сколько крон', S.rates.C || '', { ph: '22.5', after: 'CZK' }) + field('rE', '1 EUR, сколько USDT', S.rates.E || '', { ph: '1.07604', after: 'USDT' }) + field('rU', '1 USD, сколько USDT', S.rates.U || 1, { ph: '1', after: 'USDT' }) + '<p class="sm mut" style="margin-top:8px">Курс USD нужен для долларов, которые уже лежат в кассе. Если записал покупку, прибыль считается от её цены.</p>' +
+  open_(head('Рабочий курс') + field('rC', '1 USDT, сколько крон', S.rates.C || '', { ph: '22.5', after: 'CZK' }) + field('rE', '1 EUR, сколько USDT', S.rates.E || '', { ph: '1.07604', after: 'USDT' }) + field('rU', '1 USD, сколько USDT', S.rates.U || 1, { ph: '1', after: 'USDT' }) + '<p class="sm mut" style="margin-top:8px">Валюта, купленная в обменнике за кроны, считается по своей цене, остальная по рабочему курсу.</p>' +
     (n ? `<label class="chk"><input type="checkbox" id="rec"> Пересчитать и сегодняшние операции (${n})</label>` : '') + '<p class="sm mut" style="margin-top:12px">Курс действует, пока не сменишь. Прошлые дни не пересчитываются.</p><button class="main" data-a="srates">Сохранить курс</button>', 'rates');
 }
 function openForm() {
@@ -712,7 +745,7 @@ document.addEventListener('click', async e => {
     case 'open': if (!(S.rates.C > 0)) { ratesForm(); break; } openForm(); break;
     case 'sopen': {
       const bal = {}, price = {}; let bad = '';
-      F.c.forEach(c => { const t = $('#b' + c).value.trim(), n = t ? CORE.parseNum(t) : 0; if (isNaN(n)) bad = bad || 'Не понял остаток ' + c + ': «' + t + '».'; if (n !== (F.s[c] || 0)) bal[c] = n; if (!CORE.RATED[c] && c !== 'USD' && n > (F.s[c] || 0)) { price[c] = CORE.parseRate($('#p' + c).value); if (!(price[c] > 0)) bad = bad || 'Впиши, по сколько крон купили ' + c + '.'; } });
+      F.c.forEach(c => { const t = $('#b' + c).value.trim(), neg = /^[\-−–]/.test(t), n = t ? CORE.parseNum(t.replace(/^[\-−–]\s*/, '')) * (neg ? -1 : 1) : 0; if (isNaN(n)) bad = bad || 'Не понял остаток ' + c + ': «' + t + '».'; if (n !== (F.s[c] || 0)) bal[c] = n; if (!CORE.RATED[c] && c !== 'USD' && n > (F.s[c] || 0)) { price[c] = CORE.parseRate($('#p' + c).value); if (!(price[c] > 0)) bad = bad || 'Впиши, по сколько крон купили ' + c + '.'; } });
       if (bad) { toast(bad, true); break; } await done({ action: 'open', rid: F.rid, day, bal, price }); break;
     }
     case 'edit': P = null; editShares(); break;
