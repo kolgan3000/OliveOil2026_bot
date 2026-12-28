@@ -79,14 +79,15 @@ const API = 'https://script.google.com/macros/s/AKfycbxdsrDicNo8XnHbeqqwbv1lCy7Z
  * Всё считается в целых числах BigInt, поэтому копейки не теряются. Округление только при показе.
  * Курсы: rc = крон за 1 USDT, re = USDT за 1 EUR. CZK, EUR и USDT оцениваются по рабочему курсу,
  * остальные валюты (USD и др.) по цене покупки, партиями: первой уходит самая ранняя.
+ * U = USDT за 1 USD: цена долларов, про которые не известно, почём их купили (остаток на утро, внесли в кассу).
  */
 const CORE = (function () {
   const Z = BigInt(0), M = BigInt(1000000), M2 = M * M;
-  const CASH = ['CZK', 'EUR', 'USD', 'GBP', 'PLN', 'CHF'];
-  const RATED = { CZK: 1, EUR: 1, USDT: 1 };
+  const CASH = ['CZK', 'EUR', 'USD', 'USDC', 'GBP', 'PLN', 'CHF'];
+  const RATED = { CZK: 1, EUR: 1, USDT: 1, USDC: 1 }; // USDC считается как USDT, но остаток отдельный
   const NAMES = {
     CZK: ['czk', 'kc', 'kč', 'крон', 'крона', 'кроны', 'крону', 'кч', 'чк'], EUR: ['eur', 'euro', 'евро', '€'],
-    USD: ['usd', 'доллар', 'доллара', 'долларов', 'дол', '$', 'баксов'], USDT: ['usdt', 'юсдт', 'усдт', 'тезер'],
+    USD: ['usd', 'доллар', 'доллара', 'долларов', 'дол', '$', 'баксов'], USDT: ['usdt', 'юсдт', 'усдт', 'тезер'], USDC: ['usdc', 'юсдц', 'усдц', 'юсдс'],
     GBP: ['gbp', 'фунт', 'фунтов', '£'], PLN: ['pln', 'злотых', 'злотый'], CHF: ['chf', 'франков']
   };
   function fail(text, dup) { const e = new Error(text); e.user = true; if (dup) e.dup = true; throw e; }
@@ -101,18 +102,20 @@ const CORE = (function () {
 
   /** 81.7K, 20 000, 1500.50. Для «1,300» и «20.000» возвращает NaN: непонятно, тысячи это или дробь */
   function parseNum(s) {
-    s = String(s).replace(/[\s\u00a0]/g, '');
+    s = String(s).replace(/[\s\u00a0'’‘`ʼ´]/g, '');
     const m = s.match(/^(\d+)(?:[.,](\d+))?([kкKК])?$/);
     if (!m) return NaN;
     if (!m[3] && m[2] && m[2].length === 3 && m[1] !== '0' && m[1].length < 4) return NaN;
     return Number((Number(m[1] + '.' + (m[2] || '0')) * (m[3] ? 1000 : 1)).toFixed(6));
   }
+  /** «200 тысяч кч», «200 тыс.», «200 косарей» -> 200к */
+  function thousands(s) { return String(s).replace(/(\d)\s*(?:тысяч[аиу]?|тыс\.?|косар[а-яё]*)(?![а-яё])/gi, '$1к '); }
   function parseRate(s) { s = String(s).replace(/\s/g, '').replace(',', '.'); return /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN; }
 
-  const N = '(\\d[\\d \\u00a0]*(?:[.,]\\d+)?\\s*(?:[kкKК](?![a-zа-яё]))?)';
+  const N = '(\\d[\\d \\u00a0\'’‘`ʼ´]*(?:[.,]\\d+)?\\s*(?:[kкKК](?![a-zа-яё]))?)';
   /** «+81.7K CZK — Тёма [3567 USDT]», «-87.6K CZK покупка 3900 USD» */
   function parseLine(text) {
-    text = String(text).trim();
+    text = thousands(text).trim();
     const m = text.match(new RegExp('^([+\\-−–])\\s*' + N + '\\s*([\\s\\S]*)$', 'i'));
     if (!m) return null;
     const sign = m[1] === '+' ? 1 : -1, amount = parseNum(m[2]);
@@ -140,6 +143,75 @@ const CORE = (function () {
     return op;
   }
 
+  /** Сумма из заявки: «17740€ + 200$», «18245+190=18 435 юсдт» */
+  function side(s, note) {
+    s = String(s).replace(/\([^)]*\)/g, ' ').replace(/(^|\s)((?:erc|trc|bep|ерц|трц|беп)[\s-]?20)(?=\s|$)/gi, function (m, a, b) { note.push(b.toUpperCase().replace('ЕРЦ', 'ERC').replace('ТРЦ', 'TRC').replace('БЕП', 'BEP')); return ' '; });
+    const eq = s.split('='), one = new RegExp('^\\s*' + N + '\\s*([^\\s\\d]+)?\\s*$', 'i');
+    if (eq.length > 2) return { error: 'два знака «=»' };
+    const read = function (t) {
+      const m = t.match(one), v = m ? parseNum(m[1]) : NaN, c = m && m[2] ? cur(m[2]) : '';
+      return v > 0 && c !== null ? { v: v, c: c } : null;
+    };
+    const parts = eq[0].split('+').map(read), total = eq[1] === undefined ? null : read(eq[1]);
+    if (parts.indexOf(null) >= 0 || (eq[1] !== undefined && !total)) return { error: 'не понял «' + s.trim() + '»' };
+    let last = total && total.c || '';
+    for (let i = parts.length - 1; i >= 0; i--) { if (parts[i].c) last = parts[i].c; else parts[i].c = last; }
+    if (parts.concat(total || []).every(function (p) { return !p.c; }) && /\d\s*[kкKК](?![a-zа-яё])/i.test(s)) parts.forEach(function (p) { p.c = 'CZK'; }); // «200к» без значка это кроны
+    if (parts.some(function (p) { return !p.c; })) return { error: 'нет валюты в «' + s.trim() + '»' };
+    if (total) {
+      const sum = parts.reduce(function (a, p) { return a + big(p.v); }, Z);
+      if (sum !== big(total.v)) return { error: 'сумма не сходится: ' + parts.map(function (p) { return f(p.v); }).join(' + ') + ' = ' + f(num6(sum)) + ', а написано ' + f(total.v) };
+    }
+    return { parts: parts };
+  }
+  /** Заявка из строк «Принять / Выдать / Выдаст / Примет / Пароль». Возвращает операции */
+  function request(r, ours) {
+    const note = r.city ? [r.city] : [], a = side(r.get, note), b = side(r.give, note);
+    if (!r.get || !r.give) return { error: 'В заявке нужны обе строки: «Принять» и «Выдать».' };
+    if (a.error) return { error: 'Принять: ' + a.error };
+    if (b.error) return { error: 'Выдать: ' + b.error };
+    const join = function (l) { return l.every(function (p) { return p.c === l[0].c; }) ? [{ v: num6(l.reduce(function (x, p) { return x + big(p.v); }, Z)), c: l[0].c }] : l; };
+    let x = a.parts, y = b.parts;
+    if (x.length !== y.length) { x = join(x); y = join(y); }
+    if (x.length !== y.length) return { error: 'Не ясно, что за что. Напиши разбивку, например: 18245+190=18435 USDT.' };
+    const own = ours.map(function (n) { return n.toLowerCase(); });
+    const w = r.who.filter(function (n, i) { return own.indexOf(n.toLowerCase()) < 0 && r.who.indexOf(n) === i; }).join(' / ');
+    return { ops: x.map(function (p, i) {
+      const q = y[i], o = { a1: 0, c1: '', a2: 0, c2: '', u: 0, w: w, note: note.join(', '), k: 'deal' };
+      [[p.c, p.v], [q.c, -q.v]].forEach(function (l) { if (l[0] === 'USDT') o.u += l[1]; else if (!o.a1) { o.a1 = l[1]; o.c1 = l[0]; } else { o.a2 = l[1]; o.c2 = l[0]; } });
+      return o;
+    }) };
+  }
+  /** Разбирает сообщение целиком: заявки, строки «+200к Илья [8489]», «Остаток». */
+  function parseMessage(text, ours) {
+    const ops = [], errors = []; let bal = null, inBal = false, r = null, city = '';
+    const flush = function () { if (r) { const x = request(r, ours || []); if (x.error) errors.push(x.error); else x.ops.forEach(function (o) { ops.push(o); }); } r = null; };
+    String(text).split(/\r?\n/).forEach(function (raw) {
+      let s = thousands(raw.replace(/\u200b/g, '')).trim(); if (/\[.*\]/.test(s)) s = s.replace(/^прин(?:ять|яли|ял|имаем)\s*:?\s*(?=\d)/i, '+').replace(/^выда(?:ть|ли|л|ём|ем)\s*:?\s*(?=\d)/i, '-'); if (!s) { inBal = false; return; }
+      const m = s.match(/^(принять|приняли|принял|принимаем|выдать|выдали|выдал|выдаём|выдаем|выдаст|примет|даст|получит|клиент|пароль|код)(?:\s+нал[а-яё]*)?\s*[:\-—–]?\s*(.*)$/i);
+      if (m) {
+        const k = m[1].toLowerCase(), v = m[2]; inBal = false;
+        const key = /^прин(ять|яли|ял|имаем)/.test(k) ? 'get' : /^выда(ть|ли|л|ём|ем)$/.test(k) ? 'give' : '';
+        if (key && r && r[key]) flush();
+        if (!r) { r = { get: '', give: '', who: [], city: city }; city = ''; }
+        if (key) r[key] = v; else if (k !== 'пароль' && k !== 'код') { const n = v.match(/@\w+/g) || (v ? [v] : []); n.forEach(function (x) { r.who.push(x); }); }
+        return;
+      }
+      if (/^[+\-−–]\s*\d/.test(s)) { flush(); inBal = false; const o = parseLine(s); if (o.error) errors.push(o.error); else ops.push(o); return; }
+      const t = s.match(/^остат[а-яё]*(?:\s+касс[а-яё]*)?\s*:?\s*(.*)$/i);
+      if (t && !/^\S+\s+[a-zа-яё]/i.test(s)) { flush(); inBal = true; bal = bal || {}; if (!t[1]) return; }
+      if (inBal) {
+        const l = (t ? t[1] : s).replace(/\([^)]*\)/g, ' '), n = l.match(new RegExp('^\\s*' + N + '\\s*([^\\s\\d]+)?\\s*$', 'i')), v = n ? parseNum(n[1]) : NaN, c = n && n[2] ? cur(n[2]) : 'CZK';
+        if (!(v >= 0) || !c) errors.push('Остаток: не понял «' + s + '»'); else bal[c] = num6(big(bal[c] || 0) + big(v));
+        return;
+      }
+      if (r && r.get && r.give) flush();
+      if (r || /\d/.test(s) || s.length > 40) errors.push('Не понял строку «' + s.slice(0, 60) + '»'); else city = s;
+    });
+    flush();
+    return { ops: ops, bal: bal, errors: errors };
+  }
+
   function legs(o) {
     const l = [];
     if (o.a1) l.push([o.c1, big(o.a1)]);
@@ -149,7 +221,7 @@ const CORE = (function () {
   }
   function value(c, a, o) { // стоимость в кронах, 18 знаков
     if (c === 'CZK') return a * M2;
-    if (c === 'USDT') return a * big(o.rc) * M;
+    if (c === 'USDT' || c === 'USDC') return a * big(o.rc) * M;
     return a * big(o.re) * big(o.rc);
   }
   function take(lots, c, qty) { // списывает партии с самой ранней, возвращает их цену
@@ -214,6 +286,7 @@ const CORE = (function () {
     return { bal: bal, lots: lots, res: res, days: days };
   }
 
+  function usd(r) { return Number((r.U * r.C).toFixed(6)); } // рабочая цена доллара в кронах
   /** Проверяет операцию и приводит к виду для записи */
   function clean(q, db) {
     const n = function (v) { v = Number(v) || 0; if (!isFinite(v) || Math.abs(v) > 1e10) fail('Слишком большое число.'); return Number(v.toFixed(6)); };
@@ -235,7 +308,7 @@ const CORE = (function () {
         if (!db.ops.some(function (x) { return x.id === o.ref && !x.x && x.k === 'deal'; })) fail('Выбери сделку, к которой относится доплата.');
       }
       if (o.k === 'exp' && l[0][1] > Z) fail('Расход это выдача, а не поступление.');
-      if (l[0][1] > Z && !RATED[l[0][0]]) { o.pr = Number(q.pr); if (!(o.pr > 0) || !isFinite(o.pr)) fail('Для поступления ' + l[0][0] + ' нужна цена в кронах за единицу.'); }
+      if (l[0][1] > Z && !RATED[l[0][0]]) { o.pr = Number(q.pr) || (l[0][0] === 'USD' ? usd(db.rates) : 0); if (!(o.pr > 0) || !isFinite(o.pr)) fail('Для поступления ' + l[0][0] + ' нужна цена в кронах за единицу.'); }
     }
     return o;
   }
@@ -264,6 +337,11 @@ const CORE = (function () {
       const sec = function (t) { const p = t.split(':'); return p[0] * 3600 + p[1] * 60 + Number(p[2] || 0); };
       if (!q.force && db.ops.some(function (x) { return !x.x && x.d === o.d && x.a1 === o.a1 && x.c1 === o.c1 && x.a2 === o.a2 && x.u === o.u && x.w === o.w && Math.abs(sec(x.t) - sec(o.t)) < 180; })) fail('Такая же операция только что записана. Это точно ещё одна?', true);
       out.put.push(o);
+    } else if (q.action === 'batch') { // несколько операций одним сообщением
+      needRates();
+      if (!(q.ops || []).length) fail('Нечего записывать.');
+      q.ops.forEach(function (p, i) { out.put.push(Object.assign(clean(p, db), { id: nextId + i, d: day, t: db.time, rc: db.rates.C, re: db.rates.E, sh: db.shares, by: db.user, x: false })); });
+      out.note = 'Записано: ' + out.put.map(function (o) { return '#' + o.id; }).join(', ');
     } else if (q.action === 'edit') {
       const old = find(q.id); if (old.k === 'bal') fail('Остатки меняются на вкладке «Касса».');
       if (q.op && Number(q.op.ref) === old.id) fail('Операция не может быть доплатой к самой себе.');
@@ -275,10 +353,10 @@ const CORE = (function () {
       db.ops.forEach(function (x) { if (!x.x && (x.id === old.id || (x.k === 'extra' && x.ref === old.id))) out.put.push(Object.assign({}, x, { x: true })); });
       out.note = 'Удалено' + (out.put.length > 1 ? ' вместе с доплатой' : '');
     } else if (q.action === 'rates') {
-      const C = Number(q.C), E = Number(q.E);
-      if (!(C > 0) || !(E > 0) || C > 1e6 || E > 1e6) fail('Проверь курсы.');
-      out.rates = { C: C, E: E };
-      if (q.recalc) db.ops.forEach(function (o) { if (!o.x && o.d === db.today && (o.rc !== C || o.re !== E)) out.put.push(Object.assign({}, o, { rc: C, re: E })); });
+      const C = Number(q.C), E = Number(q.E), U = Number(q.U) || db.rates.U || 1, was = usd(db.rates);
+      if (!(C > 0) || !(E > 0) || C > 1e6 || E > 1e6 || !(U > 0) || U > 1e6) fail('Проверь курсы.');
+      out.rates = { C: C, E: E, U: U };
+      if (q.recalc) db.ops.forEach(function (o) { if (o.x || o.d !== db.today) return; const pr = o.pr && o.c1 === 'USD' && Math.abs(o.pr - was) < 1e-5 ? usd(out.rates) : o.pr; if (o.rc !== C || o.re !== E || o.pr !== pr) out.put.push(Object.assign({}, o, { rc: C, re: E, pr: pr })); });
       out.note = 'Рабочий курс сохранён';
     } else if (q.action === 'open') { // остатки на начало дня
       needRates();
@@ -288,7 +366,7 @@ const CORE = (function () {
         if (c !== 'USDT' && CASH.indexOf(c) < 0) fail('Неизвестная валюта ' + c);
         const want = Number(q.bal[c]); if (!isFinite(want) || Math.abs(want) > 1e10 || want < 0) fail('Проверь остаток ' + c);
         const diff = num6(big(want) - (r.bal[c] || Z)); if (!diff) return;
-        const pr = Number((q.price || {})[c]) || 0;
+        const pr = Number((q.price || {})[c]) || (c === 'USD' ? usd(db.rates) : 0);
         if (diff > 0 && !RATED[c] && !(pr > 0)) fail('Для ' + c + ' нужна цена покупки в кронах.');
         out.put.push({ id: id++, d: day, t: '00:00:00', k: 'bal', w: '', a1: c === 'USDT' ? 0 : diff, c1: c === 'USDT' ? '' : c, a2: 0, c2: '', u: c === 'USDT' ? diff : 0, ref: 0, rc: db.rates.C, re: db.rates.E, pr: diff > 0 && !RATED[c] ? pr : 0, note: 'остаток на начало дня', sh: '', by: db.user, x: false });
       });
@@ -310,7 +388,7 @@ const CORE = (function () {
       const o = out.put[0], p = num(after.res[o.id].p);
       out.note = '#' + o.id + ' записано' + (o.k === 'deal' && !isBuy(o) ? ': ' + sg(p) + ' CZK' + (after.res[o.id].tl ? ', на комиссии ' + f(num(after.res[o.id].tl)) : '') : '');
     }
-    out.what = q.action === 'add' ? 'запись ' + line(out.put[0]) : q.action === 'edit' ? 'правку #' + q.id : q.action === 'del' ? 'удаление #' + q.id : q.action === 'rates' ? 'смену курса' : 'изменение остатков';
+    out.what = q.action === 'batch' ? (out.put.length > 1 ? 'запись ' + out.put.map(function (o) { return '#' + o.id; }).join(', ') : 'запись ' + line(out.put[0])) : q.action === 'add' ? 'запись ' + line(out.put[0]) : q.action === 'edit' ? 'правку #' + q.id : q.action === 'del' ? 'удаление #' + q.id : q.action === 'rates' ? 'смену курса' : 'изменение остатков';
     out.ops = ops;
     return out;
   }
@@ -336,7 +414,7 @@ const CORE = (function () {
     const r = evalOp(Object.assign({ rc: rates.C, re: rates.E, pr: 0 }, o), l);
     return { p: num(whole(r.p)), tl: num(r.p - whole(r.p)), err: r.err };
   }
-  return { isBuy: isBuy, CASH: CASH, RATED: RATED, cur: cur, parseNum: parseNum, parseRate: parseRate, parseLine: parseLine, legs: legs, calc: calc, act: act, view: view, preview: preview, shares: shares, line: line, f: f, sg: sg, num: num, fail: fail };
+  return { isBuy: isBuy, CASH: CASH, RATED: RATED, cur: cur, parseNum: parseNum, parseRate: parseRate, parseLine: parseLine, parseMessage: parseMessage, legs: legs, calc: calc, act: act, view: view, preview: preview, shares: shares, line: line, f: f, sg: sg, num: num, fail: fail };
 })();
 
 const TG = window.Telegram && window.Telegram.WebApp, DEMO = !API;
@@ -468,7 +546,7 @@ function quickView() {
   const o = CORE.parseLine(quick);
   if (!o || o.error) { box.innerHTML = `<p class="sm neg" style="margin-top:8px">${esc(o ? o.error : 'Начни с + или −, затем сумма.')}</p>`; return; }
   const one = CORE.legs(o).length === 1, v = verdict(o, qkind, qref);
-  const lotIn = one && o.a1 > 0 && !CORE.RATED[o.c1];
+  const lotIn = one && o.a1 > 0 && !CORE.RATED[o.c1] && o.c1 !== 'USD';
   box.innerHTML = `<div class="sum" style="margin-top:8px"><p><strong>${esc(CORE.line(o))}</strong></p>${lotIn ? `<p class="sm mut">Для ${o.c1} нужна цена покупки. Допиши «за 87600 czk» или внеси через плюс.</p>` : one ? kindPick(o, qkind, qref) : v.html}<button class="main" data-a="qsave" ${v.ok && !lotIn ? '' : 'disabled'}>Записать</button></div>`;
 }
 function hist() {
@@ -495,10 +573,10 @@ function bars(list) {
 }
 function cash() {
   const b = S.bal, lots = Object.keys(S.lots).flatMap(c => S.lots[c].map(l => Object.assign({ c }, l)));
-  const cap = (b.CZK || 0) + (b.USDT || 0) * S.rates.C + (b.EUR || 0) * S.rates.E * S.rates.C + lots.reduce((a, l) => a + l.cost, 0);
+  const cap = (b.CZK || 0) + ((b.USDT || 0) + (b.USDC || 0)) * S.rates.C + (b.EUR || 0) * S.rates.E * S.rates.C + lots.reduce((a, l) => a + l.cost, 0);
   return setup() + hero(cap, 'Капитал по рабочему курсу').replace('+', '') + `<div class="list">${money(b)}</div>` +
     (lots.length ? `<h2>Куплено и ждёт клиента</h2><div class="list">${lots.map(l => `<div class="it"><div><p><strong>${f(l.q)}</strong> ${l.c}</p><p class="sm mut">${dayName(l.d)}, по ${f(l.cost / l.q)} CZK</p></div><strong>${f(l.cost)} CZK</strong></div>`).join('')}</div>` : '') +
-    `<h2>Рабочий курс</h2><button class="list" style="display:block;width:100%" data-a="rates"><div class="it"><span>1 USDT</span><strong>${S.rates.C || '…'} CZK</strong></div><div class="it"><span>1 EUR</span><strong>${S.rates.E || '…'} USDT</strong></div></button><button class="main" data-a="rates">Сменить курс</button><button class="ghost" data-a="open">Изменить остатки на утро</button>`;
+    `<h2>Рабочий курс</h2><button class="list" style="display:block;width:100%" data-a="rates"><div class="it"><span>1 USDT</span><strong>${S.rates.C || '…'} CZK</strong></div><div class="it"><span>1 EUR</span><strong>${S.rates.E || '…'} USDT</strong></div><div class="it"><span>1 USD</span><strong>${S.rates.U || 1} USDT</strong></div></button><button class="main" data-a="rates">Сменить курс</button><button class="ghost" data-a="open">Изменить остатки на утро</button>`;
 }
 function partners() {
   const p = period(per), a = sum(p.from, S.today), names = [...new Set([...S.shares.map(x => x.n), ...Object.keys(a.sh)])];
@@ -538,7 +616,7 @@ function formOp() {
   return o;
 }
 function form() {
-  const all = ['CZK', 'EUR', 'USD', 'USDT', 'GBP', 'PLN', 'CHF'], main = all.slice(0, 4), show = c => main.includes(c) || c === F.cur || c === F.other || F.more, names = [...new Set(S.ops.slice().reverse().map(o => o.w).filter(Boolean))].slice(0, 8);
+  const all = ['CZK', 'EUR', 'USD', 'USDT', 'USDC', 'GBP', 'PLN', 'CHF'], main = all.slice(0, 4), show = c => main.includes(c) || c === F.cur || c === F.other || F.more, names = [...new Set(S.ops.slice().reverse().map(o => o.w).filter(Boolean))].slice(0, 8);
   open_(head(F.id ? 'Исправить #' + F.id : day === S.today ? 'Новая операция' : 'Операция за ' + dayName(day)) + seg('sign', [['1', 'Получили'], ['-1', 'Выдали']], String(F.sign)) +
     field('amount', 'Сумма, можно 81.7K', F.amount, { mode: 'text', ph: '20000', after: F.cur }) + `<div class="chips" style="margin-top:8px">${all.filter(show).map(c => chip('cur', c, c, c === F.cur)).join('')}${F.more ? '' : chip('more', 1, 'Ещё')}</div>` +
     `<div class="field"><span>Взамен ${F.sign > 0 ? 'отдали' : 'получили'}</span><div class="chips">${all.filter(c => show(c) && c !== F.cur).map(c => chip('other', c, c, c === F.other)).join('')}${chip('other', '', 'Ничего', !F.other)}</div></div>` +
@@ -549,7 +627,7 @@ function form() {
 }
 function formView() {
   const box = $('#fv'); if (!box) return;
-  const o = formOp(), sgn = { a1: F.sign, w: F.w }, lotIn = !F.other && F.sign > 0 && !CORE.RATED[F.cur];
+  const o = formOp(), sgn = { a1: F.sign, w: F.w }, lotIn = !F.other && F.sign > 0 && !CORE.RATED[F.cur] && F.cur !== 'USD';
   const v = o ? verdict(o, F.k, F.ref) : { html: '' }, keep = document.activeElement && document.activeElement.id === 'price', pos = keep ? document.activeElement.selectionStart : 0;
   const bad = [F.amount, F.other ? F.amount2 : ''].find(x => x && isNaN(CORE.parseNum(x)));
   box.innerHTML = (F.other ? '' : kindPick(sgn, F.k, F.ref)) + (lotIn ? field('price', `Цена, крон за 1 ${F.cur}`, F.price, { ph: '22.46', after: 'CZK' }) : '') +
@@ -561,13 +639,13 @@ function formView() {
 function ratesForm() {
   F = { rid: rid() };
   const n = S.ops.filter(o => o.d === S.today && o.k !== 'bal').length;
-  open_(head('Рабочий курс') + field('rC', '1 USDT, сколько крон', S.rates.C || '', { ph: '22.5', after: 'CZK' }) + field('rE', '1 EUR, сколько USDT', S.rates.E || '', { ph: '1.07604', after: 'USDT' }) +
+  open_(head('Рабочий курс') + field('rC', '1 USDT, сколько крон', S.rates.C || '', { ph: '22.5', after: 'CZK' }) + field('rE', '1 EUR, сколько USDT', S.rates.E || '', { ph: '1.07604', after: 'USDT' }) + field('rU', '1 USD, сколько USDT', S.rates.U || 1, { ph: '1', after: 'USDT' }) + '<p class="sm mut" style="margin-top:8px">Курс USD нужен для долларов, которые уже лежат в кассе. Если записал покупку, прибыль считается от её цены.</p>' +
     (n ? `<label class="chk"><input type="checkbox" id="rec"> Пересчитать и сегодняшние операции (${n})</label>` : '') + '<p class="sm mut" style="margin-top:12px">Курс действует, пока не сменишь. Прошлые дни не пересчитываются.</p><button class="main" data-a="srates">Сохранить курс</button>', 'rates');
 }
 function openForm() {
-  const s = dayData(day).s || {}, c = [...new Set(['CZK', 'EUR', 'USD', 'USDT', ...Object.keys(s)])]; F = { rid: rid(), s, c };
+  const s = dayData(day).s || {}, c = [...new Set(['CZK', 'EUR', 'USD', 'USDT', 'USDC', ...Object.keys(s)])]; F = { rid: rid(), s, c };
   open_(head('Остатки на утро, ' + dayName(day).toLowerCase()) + '<p class="sm mut">Обычно переносятся сами со вчерашнего вечера. Меняй, только если внёс или забрал деньги либо нашёл расхождение.</p>' +
-    c.map(x => field('b' + x, x, s[x] ? String(s[x]) : '', { mode: 'text', ph: '0' }) + (CORE.RATED[x] ? '' : `<div class="lp" id="lp${x}" hidden>${field('p' + x, `По сколько крон купили 1 ${x}`, '', { ph: '22.46', after: 'CZK' })}</div>`)).join('') + '<button class="main" data-a="sopen">Сохранить остатки</button>', 'open');
+    c.map(x => field('b' + x, x, s[x] ? String(s[x]) : '', { mode: 'text', ph: '0' }) + (CORE.RATED[x] || x === 'USD' ? '' : `<div class="lp" id="lp${x}" hidden>${field('p' + x, `По сколько крон купили 1 ${x}`, '', { ph: '22.46', after: 'CZK' })}</div>`)).join('') + '<button class="main" data-a="sopen">Сохранить остатки</button>', 'open');
 }
 function editShares() {
   if (!P) { P = S.shares.map(x => ({ n: x.n, p: x.p, old: true })); P.rid = rid(); }
@@ -603,11 +681,11 @@ document.addEventListener('click', async e => {
     case 'del': if (!b.dataset.sure) { b.dataset.sure = 1; const o = S.ops.find(x => x.id == v); b.textContent = (o && o.ex ? 'Удалить вместе с доплатой?' : 'Точно удалить?') + ' Нажми ещё раз'; break; } await done({ action: 'del', rid: F.rid, id: +v }); break;
     case 'undo': if (!b.dataset.sure) { b.dataset.sure = 1; b.dataset.rid = rid(); b.textContent = 'Точно отменить? Нажми ещё раз'; break; } if (await act({ action: 'undo', rid: b.dataset.rid }, b)) draw(); break;
     case 'rates': ratesForm(); break;
-    case 'srates': { const C = CORE.parseRate($('#rC').value), E = CORE.parseRate($('#rE').value); if (!(C > 0) || !(E > 0)) { toast('Впиши оба курса числом.', true); break; } await done({ action: 'rates', rid: F.rid, C, E, recalc: !!($('#rec') && $('#rec').checked) }); break; }
+    case 'srates': { const C = CORE.parseRate($('#rC').value), E = CORE.parseRate($('#rE').value), U = CORE.parseRate($('#rU').value); if (!(C > 0) || !(E > 0) || !(U > 0)) { toast('Впиши все курсы числом.', true); break; } await done({ action: 'rates', rid: F.rid, C, E, U, recalc: !!($('#rec') && $('#rec').checked) }); break; }
     case 'open': if (!(S.rates.C > 0)) { ratesForm(); break; } openForm(); break;
     case 'sopen': {
       const bal = {}, price = {}; let bad = '';
-      F.c.forEach(c => { const t = $('#b' + c).value.trim(), n = t ? CORE.parseNum(t) : 0; if (isNaN(n)) bad = bad || 'Не понял остаток ' + c + ': «' + t + '».'; if (n !== (F.s[c] || 0)) bal[c] = n; if (!CORE.RATED[c] && n > (F.s[c] || 0)) { price[c] = CORE.parseRate($('#p' + c).value); if (!(price[c] > 0)) bad = bad || 'Впиши, по сколько крон купили ' + c + '.'; } });
+      F.c.forEach(c => { const t = $('#b' + c).value.trim(), n = t ? CORE.parseNum(t) : 0; if (isNaN(n)) bad = bad || 'Не понял остаток ' + c + ': «' + t + '».'; if (n !== (F.s[c] || 0)) bal[c] = n; if (!CORE.RATED[c] && c !== 'USD' && n > (F.s[c] || 0)) { price[c] = CORE.parseRate($('#p' + c).value); if (!(price[c] > 0)) bad = bad || 'Впиши, по сколько крон купили ' + c + '.'; } });
       if (bad) { toast(bad, true); break; } await done({ action: 'open', rid: F.rid, day, bal, price }); break;
     }
     case 'edit': P = null; editShares(); break;
@@ -636,7 +714,7 @@ function demo(q) {
   const run = x => { const old = {}; D.ops.forEach(o => old[o.id] = o); const r = CORE.act(D, x), b = r.put.map(o => old[o.id] || Object.assign({}, o, { x: true })), rt = D.rates; if (r.undo) D.hist.pop(); else if (r.put.length || r.rates) D.hist.push({ before: b, rates: r.rates ? rt : null, what: r.what }); D.last = D.hist[D.hist.length - 1] || null; D.ops = r.ops; if (r.rates) D.rates = r.rates; return r.note; };
   if (!D) {
     const today = new Intl.DateTimeFormat('sv', { timeZone: 'Europe/Prague' }).format(new Date());
-    D = { ops: [], rates: { C: 22.5, E: 1.07604 }, shares: 'Я:60; Партнёр:40', today, time: '08:00:00', user: 'демо', last: null, hist: [] };
+    D = { ops: [], rates: { C: 22.5, E: 1.07604, U: 1 }, shares: 'Я:60; Партнёр:40', today, time: '08:00:00', user: 'демо', last: null, hist: [] };
     run({ action: 'open', bal: { CZK: 1649200, EUR: 77275 } });
     ['-87600 CZK покупка 3900 USD', '-3900 USD Эдгар [4000]', '-1300 CZK Эдгар', '+81.7K CZK Тёма [3567]', '-20000 EUR Мрёжек [22050]', '-23000 CZK МММ [1126]', '+10000 EUR Илья [10581]', '-54000 CZK Вио [2500]', '+36000 CZK Италия [1531]', '-84000 CZK Басс [3850]', '+300000 CZK Илья [12987]'].forEach((l, i) => { D.time = String(9 + Math.floor(i * 40 / 60)).padStart(2, '0') + ':' + String(i * 40 % 60).padStart(2, '0') + ':00'; run({ action: 'add', op: Object.assign(CORE.parseLine(l), i === 2 ? { k: 'extra', ref: 4 } : {}) }); });
     D.hist = []; D.last = null;
